@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ilforge</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <button id="open" title="Ctrl+O">Open</button>
+  <button id="save" title="Ctrl+S" disabled>Save patched</button>
+  <span class="sep"></span>
+  <button id="back" title="Alt+Left" aria-label="Back" disabled>&#8592;</button>
+  <button id="forward" title="Alt+Right" aria-label="Forward" disabled>&#8594;</button>
+  <span class="sep"></span>
+  <button id="edit" disabled>Edit method</button>
+  <button id="refs" title="X" disabled>Find references</button>
+  <input id="search" type="search" placeholder="Search names and strings (Ctrl+K)" aria-label="Search names and strings">
+  <input id="file" type="file" accept=".dll,.exe,.netmodule" multiple hidden>
+</header>
+<main>
+  <nav id="tree" role="tree" aria-label="Assemblies" tabindex="0"></nav>
+  <div id="split" class="split"></div>
+  <section id="right">
+    <div id="tabs" role="tablist">
+      <button role="tab" data-view="csharp">C#</button>
+      <button role="tab" data-view="il">IL</button>
+      <span id="title"></span>
+    </div>
+    <div id="code" tabindex="0"></div>
+    <div id="results" hidden>
+      <div class="bar"><span id="resultsTitle"></span><button id="closeResults" aria-label="Close results">&#215;</button></div>
+      <div id="resultList"></div>
+    </div>
+  </section>
+</main>
+<footer id="status" role="status">Ready</footer>
+
+<dialog id="ilDialog">
+  <form method="dialog">
+    <h2>Edit instruction</h2>
+    <label>Opcode <input id="opcode" autocomplete="off" spellcheck="false" required></label>
+    <label>Operand <input id="operand" autocomplete="off" spellcheck="false"></label>
+    <p class="hint">"text", 42, IL_001A or a token such as 0x06000003. Leave empty for none.</p>
+    <p class="error" id="ilError"></p>
+    <div class="actions"><button type="button" data-close>Cancel</button><button value="ok" class="primary">Apply</button></div>
+  </form>
+</dialog>
+<dialog id="bodyDialog">
+  <form method="dialog">
+    <h2>Edit method</h2>
+    <p class="hint" id="bodySig"></p>
+    <textarea id="bodyText" spellcheck="false" aria-label="Method body"></textarea>
+    <pre class="error" id="bodyError"></pre>
+    <div class="actions"><button type="button" data-close>Cancel</button><button value="ok" class="primary">Compile</button></div>
+  </form>
+</dialog>
+<script src="app.js"></script>
+</body>
+</html>

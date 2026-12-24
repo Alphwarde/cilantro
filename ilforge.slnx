@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/samples/">
+    <Project Path="samples/CrackMe/CrackMe.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/Ilforge.Core/Ilforge.Core.csproj" />
+    <Project Path="src/Ilforge.Engine/Ilforge.Engine.csproj" />
+    <Project Path="src/Ilforge.Web/Ilforge.Web.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Check/Check.csproj" />
+  </Folder>
+</Solution>
