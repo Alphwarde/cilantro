@@ -2,7 +2,11 @@
 
 A small .NET decompiler and assembly editor for Linux, in the spirit of dnSpy.
 
-**Status:** the frontend works. The engine is in progress, see [TASKS.md](TASKS.md).
+**Status:** loading, IL view, search, IL patching, decompiling to C# and compiling C# back
+into a method all work. Next: a hex view, a resource viewer and a debugger.
+
+**Not supported yet** when replacing a method with C#: instance methods of structs, methods in
+interfaces, and `base` calls into a generic base class. Edit the IL for those.
 
 ## Run
 

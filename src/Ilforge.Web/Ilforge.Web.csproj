@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
-  <PropertyGroup><AssemblyName>ilforge</AssemblyName></PropertyGroup>
+  <PropertyGroup>
+    <AssemblyName>ilforge</AssemblyName>
+    <!-- so relative paths after "dotnet run" are relative to where you typed it -->
+    <EnableDefaultRunWorkingDirectory>false</EnableDefaultRunWorkingDirectory>
+  </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Ilforge.Core/Ilforge.Core.csproj" />
     <ProjectReference Include="../Ilforge.Engine/Ilforge.Engine.csproj" />
