@@ -1,0 +1,78 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="Ilforge.Desktop.App" Name="Cilantro" RequestedThemeVariant="Default">
+  <Application.Resources>
+    <ResourceDictionary>
+      <FontFamily x:Key="Mono">Cascadia Mono, Consolas, JetBrains Mono, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono, monospace</FontFamily>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="Bg">#1e1e1e</SolidColorBrush>
+          <SolidColorBrush x:Key="Panel">#252526</SolidColorBrush>
+          <SolidColorBrush x:Key="Bar">#2d2d30</SolidColorBrush>
+          <SolidColorBrush x:Key="Line">#3f3f46</SolidColorBrush>
+          <SolidColorBrush x:Key="Text">#dcdcdc</SolidColorBrush>
+          <SolidColorBrush x:Key="Dim">#9a9a9a</SolidColorBrush>
+          <SolidColorBrush x:Key="Accent">#4ea6ea</SolidColorBrush>
+          <SolidColorBrush x:Key="Error">#f48771</SolidColorBrush>
+          <SolidColorBrush x:Key="Keyword">#569cd6</SolidColorBrush>
+          <SolidColorBrush x:Key="Type">#4ec9b0</SolidColorBrush>
+          <SolidColorBrush x:Key="String">#d69d85</SolidColorBrush>
+          <SolidColorBrush x:Key="Number">#b5cea8</SolidColorBrush>
+          <SolidColorBrush x:Key="Comment">#6a9955</SolidColorBrush>
+          <SolidColorBrush x:Key="Method">#dcdcaa</SolidColorBrush>
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="Bg">#ffffff</SolidColorBrush>
+          <SolidColorBrush x:Key="Panel">#f5f5f5</SolidColorBrush>
+          <SolidColorBrush x:Key="Bar">#eaeaec</SolidColorBrush>
+          <SolidColorBrush x:Key="Line">#cccedb</SolidColorBrush>
+          <SolidColorBrush x:Key="Text">#1e1e1e</SolidColorBrush>
+          <SolidColorBrush x:Key="Dim">#616161</SolidColorBrush>
+          <SolidColorBrush x:Key="Accent">#0063b1</SolidColorBrush>
+          <SolidColorBrush x:Key="Error">#b3261e</SolidColorBrush>
+          <SolidColorBrush x:Key="Keyword">#0000ff</SolidColorBrush>
+          <SolidColorBrush x:Key="Type">#1f6f86</SolidColorBrush>
+          <SolidColorBrush x:Key="String">#a31515</SolidColorBrush>
+          <SolidColorBrush x:Key="Number">#086b48</SolidColorBrush>
+          <SolidColorBrush x:Key="Comment">#007000</SolidColorBrush>
+          <SolidColorBrush x:Key="Method">#74531f</SolidColorBrush>
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+    </ResourceDictionary>
+  </Application.Resources>
+  <Application.Styles>
+    <FluentTheme DensityStyle="Compact" />
+    <StyleInclude Source="avares://AvaloniaEdit/Themes/Fluent/AvaloniaEdit.xaml" />
+    <Style Selector="Window">
+      <Setter Property="Background" Value="{DynamicResource Bg}" />
+      <Setter Property="Foreground" Value="{DynamicResource Text}" />
+      <Setter Property="FontSize" Value="13" />
+    </Style>
+    <Style Selector="ListBox">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="ListBoxItem">
+      <Setter Property="Padding" Value="6,2" />
+      <Setter Property="MinHeight" Value="0" />
+    </Style>
+    <Style Selector=":is(TextBlock).dim"><Setter Property="Foreground" Value="{DynamicResource Dim}" /></Style>
+    <Style Selector=":is(TextBlock).error"><Setter Property="Foreground" Value="{DynamicResource Error}" /></Style>
+    <Style Selector=":is(TextBlock).mono"><Setter Property="FontFamily" Value="{StaticResource Mono}" /></Style>
+    <Style Selector=":is(TextBlock).opcode"><Setter Property="Foreground" Value="{DynamicResource Keyword}" /></Style>
+    <Style Selector=":is(TextBlock).string"><Setter Property="Foreground" Value="{DynamicResource String}" /></Style>
+    <Style Selector=":is(TextBlock).link"><Setter Property="Cursor" Value="Hand" /></Style>
+    <Style Selector=":is(TextBlock).link:pointerover"><Setter Property="TextDecorations" Value="Underline" /></Style>
+    <Style Selector=":is(TextBlock).icon">
+      <Setter Property="FontFamily" Value="{StaticResource Mono}" />
+      <Setter Property="FontWeight" Value="Bold" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="Width" Value="22" />
+      <Setter Property="TextAlignment" Value="Center" />
+      <Setter Property="Foreground" Value="{DynamicResource Dim}" />
+    </Style>
+    <Style Selector=":is(TextBlock).icon.type"><Setter Property="Foreground" Value="{DynamicResource Type}" /></Style>
+    <Style Selector=":is(TextBlock).icon.method"><Setter Property="Foreground" Value="{DynamicResource Method}" /></Style>
+    <Style Selector=":is(TextBlock).icon.field"><Setter Property="Foreground" Value="{DynamicResource Accent}" /></Style>
+    <Style Selector=":is(TextBlock).icon.other"><Setter Property="Foreground" Value="{DynamicResource String}" /></Style>
+  </Application.Styles>
+</Application>

@@ -1,0 +1,90 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:edit="https://github.com/avaloniaui/avaloniaedit"
+        xmlns:local="using:Ilforge.Desktop"
+        x:Class="Ilforge.Desktop.MainWindow"
+        Title="Cilantro" Width="1200" Height="780" MinWidth="640" MinHeight="400">
+  <DockPanel>
+    <Border DockPanel.Dock="Top" Background="{DynamicResource Bar}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="6,4">
+      <DockPanel>
+        <TextBox x:Name="SearchBox" DockPanel.Dock="Right" Width="280" PlaceholderText="Search names and strings (Ctrl+K)" />
+        <StackPanel Orientation="Horizontal" Spacing="4">
+          <Button x:Name="OpenButton" Content="Open" ToolTip.Tip="Ctrl+O" />
+          <Button x:Name="SaveButton" Content="Save patched" ToolTip.Tip="Ctrl+S" IsEnabled="False" />
+          <Button x:Name="BackButton" Content="←" ToolTip.Tip="Back (Alt+Left)" AutomationProperties.Name="Back" IsEnabled="False" />
+          <Button x:Name="ForwardButton" Content="→" ToolTip.Tip="Forward (Alt+Right)" AutomationProperties.Name="Forward" IsEnabled="False" />
+          <Button x:Name="EditButton" Content="Edit method" ToolTip.Tip="Ctrl+E" IsEnabled="False" />
+          <Button x:Name="RefsButton" Content="Find references" ToolTip.Tip="X" IsEnabled="False" />
+        </StackPanel>
+      </DockPanel>
+    </Border>
+    <Border DockPanel.Dock="Bottom" Background="{DynamicResource Bar}" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="8,3">
+      <TextBlock x:Name="Status" Text="Ready" TextTrimming="CharacterEllipsis" />
+    </Border>
+    <Grid ColumnDefinitions="310,4,*">
+      <Border Background="{DynamicResource Panel}">
+        <ListBox x:Name="Tree" AutomationProperties.Name="Assemblies" ScrollViewer.HorizontalScrollBarVisibility="Auto">
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="local:TreeItem">
+              <StackPanel Orientation="Horizontal" Background="Transparent">
+                <Border Width="{Binding Indent}" />
+                <TextBlock x:Name="Arrow" Tag="arrow" Text="{Binding Arrow}" Classes="dim" Width="16" TextAlignment="Center" Background="Transparent" />
+                <TextBlock Text="{Binding Icon}" Classes="icon" Classes.type="{Binding IsType}" Classes.method="{Binding IsMethod}"
+                           Classes.field="{Binding IsField}" Classes.other="{Binding IsOther}" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding Text}" />
+              </StackPanel>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+      </Border>
+      <GridSplitter Grid.Column="1" Background="{DynamicResource Line}" />
+      <Grid Grid.Column="2" x:Name="Right" RowDefinitions="Auto,*,Auto,0">
+        <Border Background="{DynamicResource Bar}" Padding="6,3">
+          <StackPanel Orientation="Horizontal" Spacing="4">
+            <RadioButton x:Name="CSharpTab" Content="C#" GroupName="view" Theme="{StaticResource {x:Type ToggleButton}}" IsChecked="True" />
+            <RadioButton x:Name="ILTab" Content="IL" GroupName="view" Theme="{StaticResource {x:Type ToggleButton}}" />
+            <TextBlock x:Name="Heading" Classes="dim" VerticalAlignment="Center" Margin="8,0" />
+          </StackPanel>
+        </Border>
+        <edit:TextEditor x:Name="Code" Grid.Row="1" IsReadOnly="True" ShowLineNumbers="True" FontFamily="{StaticResource Mono}" FontSize="13"
+                         Foreground="{DynamicResource Text}" Background="{DynamicResource Bg}" LineNumbersForeground="{DynamicResource Dim}"
+                         HorizontalScrollBarVisibility="Auto" IsVisible="False" />
+        <ListBox x:Name="IL" Grid.Row="1" IsVisible="False" AutomationProperties.Name="IL instructions" ScrollViewer.HorizontalScrollBarVisibility="Auto">
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="local:ILRow">
+              <Grid ColumnDefinitions="44,76,110,Auto" Background="Transparent">
+                <TextBlock Text="{Binding Index}" Classes="mono dim" TextAlignment="Right" Margin="0,0,12,0" />
+                <TextBlock Grid.Column="1" Text="{Binding Label}" Classes="mono dim" />
+                <TextBlock Grid.Column="2" Text="{Binding OpCode}" Classes="mono opcode" />
+                <TextBlock Grid.Column="3" Text="{Binding Operand}" Tag="operand" Classes="mono" Classes.link="{Binding IsLink}" Classes.string="{Binding IsString}" />
+              </Grid>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+        <StackPanel x:Name="Message" Grid.Row="1" Margin="28,24" Spacing="6">
+          <TextBlock x:Name="MessageTitle" FontWeight="Bold" Text="Open a .NET assembly" />
+          <SelectableTextBlock x:Name="MessageText" TextWrapping="Wrap" Text="Drop a .dll or .exe here, or press Ctrl+O." />
+        </StackPanel>
+        <GridSplitter x:Name="ResultsSplitter" Grid.Row="2" Height="4" Background="{DynamicResource Line}" IsVisible="False" />
+        <DockPanel x:Name="Results" Grid.Row="3" IsVisible="False">
+          <Border DockPanel.Dock="Top" Background="{DynamicResource Bar}" Padding="8,2">
+            <DockPanel>
+              <Button x:Name="CloseResults" DockPanel.Dock="Right" Content="✕" ToolTip.Tip="Close results (Esc)" AutomationProperties.Name="Close results" />
+              <TextBlock x:Name="ResultsTitle" VerticalAlignment="Center" />
+            </DockPanel>
+          </Border>
+          <ListBox x:Name="ResultList" AutomationProperties.Name="Results">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="local:ResultRow">
+                <StackPanel Orientation="Horizontal" Spacing="16" Background="Transparent">
+                  <TextBlock Text="{Binding Name}" />
+                  <TextBlock Text="{Binding Text}" Classes="mono dim" />
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </DockPanel>
+      </Grid>
+    </Grid>
+  </DockPanel>
+</Window>

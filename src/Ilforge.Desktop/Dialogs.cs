@@ -1,0 +1,98 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
+using AvaloniaEdit;
+
+namespace Ilforge.Desktop;
+
+static class Dialogs
+{
+    public static Task<bool> Confirm(Window owner, string question, string yes) =>
+        Show(owner, "Cilantro", new TextBlock { Text = question, TextWrapping = TextWrapping.Wrap, MaxWidth = 420 }, yes, null, () => Task.FromResult(""));
+
+    public static Task<bool> EditInstruction(Window owner, string opCode, string operand, Func<string, string, Task> apply)
+    {
+        var op = new TextBox { Text = opCode };
+        var value = new TextBox { Text = operand };
+        var panel = new StackPanel
+        {
+            Spacing = 6, Width = 460,
+            Children =
+            {
+                new TextBlock { Text = "Opcode" }, op, new TextBlock { Text = "Operand" }, value,
+                new TextBlock { Text = "\"text\", 42, IL_001A or a token such as 0x06000003. Leave empty for none.", Classes = { "dim" }, TextWrapping = TextWrapping.Wrap },
+            },
+        };
+        return Show(owner, "Edit instruction", panel, "Apply", op, async () =>
+        {
+            await apply(op.Text?.Trim() ?? "", value.Text?.Trim() ?? "");
+            return "";
+        });
+    }
+
+    public static Task<bool> EditMethod(Window owner, string signature, string body, string note, Func<string, Task<IReadOnlyList<string>>> compile)
+    {
+        var editor = new TextEditor
+        {
+            Text = body, ShowLineNumbers = true, FontSize = 13, Height = 340, MinWidth = 720,
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+            BorderThickness = new Thickness(1),
+        };
+        if (owner.TryFindResource("Mono", out var mono) && mono is FontFamily font) editor.FontFamily = font;
+        editor[!TextEditor.BorderBrushProperty] = editor.GetResourceObservable("Line").ToBinding();
+        editor[!TextEditor.ForegroundProperty] = editor.GetResourceObservable("Text").ToBinding();
+        var colors = new CSharpText(owner);
+        colors.Read(body);
+        editor.TextArea.TextView.LineTransformers.Add(colors);
+        editor.TextChanged += (_, _) => { colors.Read(editor.Text); editor.TextArea.TextView.Redraw(); };
+        var panel = new DockPanel { Children = { Docked(new TextBlock { Text = signature, Classes = { "dim", "mono" }, Margin = new(0, 0, 0, 6) }), editor } };
+        return Show(owner, "Edit method", panel, "Compile", editor.TextArea,
+            async () => string.Join("\n", await compile(editor.Text)), note, resizable: true);
+
+        static Control Docked(Control c) { DockPanel.SetDock(c, Dock.Top); return c; }
+    }
+
+    /// <summary>Stays open until the action works. The action returns an error message, or nothing.</summary>
+    static async Task<bool> Show(Window owner, string title, Control content, string yes, InputElement? focus,
+        Func<Task<string>> action, string note = "", bool resizable = false)
+    {
+        var error = new SelectableTextBlock { Text = note, TextWrapping = TextWrapping.Wrap, Classes = { "error", "mono" }, MaxHeight = 160 };
+        var ok = new Button { Content = yes, IsDefault = focus is not AvaloniaEdit.Editing.TextArea, Classes = { "accent" } };
+        var cancel = new Button { Content = "Cancel", IsCancel = true };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, Children = { cancel, ok } };
+        var layout = new DockPanel { Margin = new Thickness(16) };
+        DockPanel.SetDock(buttons, Dock.Bottom);
+        DockPanel.SetDock(error, Dock.Bottom);
+        error.Margin = buttons.Margin = new Thickness(0, 10, 0, 0);
+        layout.Children.AddRange([buttons, error, content]);
+        var window = new Window
+        {
+            Title = title, Content = layout, SizeToContent = SizeToContent.WidthAndHeight, CanResize = resizable,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false,
+        };
+        cancel.Click += (_, _) => window.Close(false);
+        ok.Click += async (_, _) =>
+        {
+            ok.IsEnabled = false;
+            error.Text = "";
+            try
+            {
+                var problem = await action();
+                if (problem.Length == 0) window.Close(true); else error.Text = problem;
+            }
+            catch (Exception e) { error.Text = e.Message; }
+            ok.IsEnabled = true;
+        };
+        window.AddHandler(InputElement.KeyDownEvent, (_, e) =>
+        {
+            if (e.Key != Key.Enter || e.KeyModifiers != KeyModifiers.Control || !ok.IsEnabled) return;
+            e.Handled = true;
+            ok.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }, RoutingStrategies.Tunnel);
+        window.Opened += (_, _) => { focus?.Focus(); if (focus is TextBox t) t.SelectAll(); };
+        return await window.ShowDialog<bool>(owner);
+    }
+}

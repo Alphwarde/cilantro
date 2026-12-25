@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Headless" Version="12.2.2" />
+    <ProjectReference Include="../../src/Ilforge.Desktop/Ilforge.Desktop.csproj" />
+    <ProjectReference Include="../../samples/CrackMe/CrackMe.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+</Project>

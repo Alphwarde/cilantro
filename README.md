@@ -10,16 +10,30 @@ interfaces, and `base` calls into a generic base class. Edit the IL for those.
 
 ## Run
 
-Needs the .NET 10 SDK.
+Needs the .NET 10 SDK. It is a native window on Linux, with no Wine involved, and also runs on Windows.
 
 ```bash
-dotnet run --project src/Ilforge.Web -- --demo        # canned data, no engine needed
-dotnet run --project src/Ilforge.Web -- target.dll    # the real engine
+dotnet run --project src/Ilforge.Desktop -- target.dll
 ```
 
-It serves the UI at http://localhost:5151 and opens your browser. It only listens on
-this machine. Files you open are read, never executed, and saving downloads a patched
-copy, so the original is never changed.
+For a modern .NET app, open the `.dll` next to the program, not the program itself. Files you
+open are read, never executed, and saving writes a patched copy, so the original is never changed.
+
+To build a standalone folder for Linux that starts without .NET installed (run `dist/cilantro`):
+
+```bash
+dotnet publish src/Ilforge.Desktop -c Release -r linux-x64 --self-contained -o dist
+```
+
+Replacing a method with C# still needs the .NET version the target was built for on the machine.
+
+### In the browser
+
+The same engine also has a small local web UI at http://localhost:5151. It only listens on this machine.
+
+```bash
+dotnet run --project src/Ilforge.Web -- target.dll    # add --demo for canned data
+```
 
 Options: `--port N`, `--no-browser`.
 
@@ -29,6 +43,7 @@ Options: `--port N`, `--no-browser`.
 |---|---|
 | Ctrl+O / Ctrl+S | Open / save patched copy |
 | Ctrl+K | Search names, tokens and strings |
+| Ctrl+E | Edit the method in C# (desktop) |
 | X | Find references to the selected item |
 | Alt+Left / Alt+Right | Back / forward |
 | Double-click an IL line | Edit the instruction |
@@ -39,6 +54,8 @@ Options: `--port N`, `--no-browser`.
 |---|---|
 | `src/Ilforge.Core` | `IModule`, the contract between UI and engine |
 | `src/Ilforge.Engine` | Loading, IL, search, patching, decompiling, compiling |
-| `src/Ilforge.Web` | Local server and UI |
+| `src/Ilforge.Desktop` | The desktop app (Avalonia) |
+| `src/Ilforge.Web` | Local server and web UI |
 | `samples/CrackMe` | Test target |
 | `tests/Check` | Progress checker |
+| `tests/DesktopCheck` | Drives the desktop app without a screen |
