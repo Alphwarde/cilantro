@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Builds Cilantro and installs it for the current user, so `cilantro` works from any folder.
+# Run it again after `git pull` to update.
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")"
+
+say()  { printf '\033[1m%s\033[0m\n' "$*"; }
+fail() { printf '\033[31m%s\033[0m\n' "$*" >&2; exit 1; }
+
+[ "$(uname -s)" = Linux ] || fail "This script is for Linux. Elsewhere: dotnet run --project src/Ilforge.Desktop"
+[ -z "${SUDO_USER:-}" ] || fail "Run it without sudo. It only installs into your home folder."
+case "$(uname -m)" in
+  x86_64)        rid=linux-x64 ;;
+  aarch64|arm64) rid=linux-arm64 ;;
+  *)             fail "Unsupported processor: $(uname -m)" ;;
+esac
+# The same, for Alpine and other systems that use musl
+if ldd --version 2>&1 | grep -qi musl; then rid=${rid/linux/linux-musl}; fi
+
+app="$HOME/.local/share/cilantro"
+bin="$HOME/.local/bin"
+export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+
+# ---------- .NET 10 or newer ----------
+has_sdk() { "$1" --list-sdks 2>/dev/null | grep -qE '^[1-9][0-9]+\.'; }
+find_dotnet() {
+  local d
+  for d in "$(command -v dotnet || true)" "$HOME/.dotnet/dotnet"; do
+    if [ -n "$d" ] && [ -x "$d" ] && has_sdk "$d"; then readlink -f "$d"; return; fi
+  done
+  return 1
+}
+
+if ! dotnet=$(find_dotnet); then
+  say "Installing the .NET 10 SDK into ~/.dotnet (any other version stays as it is)..."
+  script=$(mktemp)
+  trap 'rm -f "$script"' EXIT
+  url=https://dot.net/v1/dotnet-install.sh
+  if command -v curl >/dev/null; then curl -fsSL "$url" -o "$script"
+  elif command -v wget >/dev/null; then wget -qO "$script" "$url"
+  else fail "Install curl or wget first."; fi
+  bash "$script" --channel 10.0 --install-dir "$HOME/.dotnet" --no-path
+  dotnet=$(find_dotnet) || fail "The .NET 10 SDK did not install correctly."
+fi
+root=$(dirname "$dotnet")
+export DOTNET_ROOT="$root"
+
+# ---------- build and install ----------
+say "Building..."
+rm -rf dist
+"$dotnet" publish src/Ilforge.Desktop -c Release -r "$rid" --self-contained -o dist -v quiet
+
+mkdir -p "$bin" "$(dirname "$app")"
+rm -rf "$app.new"
+cp -r dist "$app.new"
+rm -rf "$app"
+mv "$app.new" "$app"
+
+# Cilantro starts without .NET, but compiling C# into a method looks for it on the PATH
+rm -f "$bin/cilantro"
+cat > "$bin/cilantro" <<LAUNCHER
+#!/bin/sh
+[ -d "$root" ] && export PATH="$root:\$PATH"
+exec "$app/cilantro" "\$@"
+LAUNCHER
+chmod +x "$bin/cilantro"
+
+# ---------- PATH ----------
+case ":$PATH:" in
+  *":$bin:"*) say "Done. Start it with: cilantro" ;;
+  *)
+    line='export PATH="$HOME/.local/bin:$PATH"'
+    case "$(basename "${SHELL:-sh}")" in
+      zsh)  rc="${ZDOTDIR:-$HOME}/.zshrc" ;;
+      bash) rc="$HOME/.bashrc" ;;
+      fish) rc="$HOME/.config/fish/config.fish"; line='fish_add_path "$HOME/.local/bin"' ;;
+      *)    rc="$HOME/.profile" ;;
+    esac
+    mkdir -p "$(dirname "$rc")"
+    grep -qsxF "$line" "$rc" || printf '\n# Added by Cilantro\n%s\n' "$line" >> "$rc"
+    say "Done. Open a new terminal, then start it with: cilantro"
+    ;;
+esac

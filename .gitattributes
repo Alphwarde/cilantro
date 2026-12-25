@@ -1,0 +1,2 @@
+# Linux refuses to run a script with Windows line endings
+build text eol=lf

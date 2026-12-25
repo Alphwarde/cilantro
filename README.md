@@ -8,24 +8,35 @@ into a method all work. Next: a hex view, a resource viewer and a debugger.
 **Not supported yet** when replacing a method with C#: instance methods of structs, methods in
 interfaces, and `base` calls into a generic base class. Edit the IL for those.
 
-## Run
-
-Needs the .NET 10 SDK. It is a native window on Linux, with no Wine involved, and also runs on Windows.
+## Install on Linux
 
 ```bash
-dotnet run --project src/Ilforge.Desktop -- target.dll
+git clone https://github.com/Alphwarde/cilantro.git
+cd cilantro
+./build
 ```
+
+Then open a new terminal and run `cilantro`, or `cilantro target.dll`. The script installs only into
+your home folder, no sudo needed. If you don't have .NET 10, it downloads it to `~/.dotnet`.
+
+To update: `git pull && ./build`. To remove: `rm -r ~/.local/share/cilantro ~/.local/bin/cilantro`.
+
+It is a native window, with no Wine involved.
+
+## Use
 
 For a modern .NET app, open the `.dll` next to the program, not the program itself. Files you
 open are read, never executed, and saving writes a patched copy, so the original is never changed.
 
-To build a standalone folder for Linux that starts without .NET installed (run `dist/cilantro`):
+Replacing a method with C# still needs the .NET version the target was built for on the machine.
+
+### Without installing
+
+Needs the .NET 10 SDK. Works on Windows too.
 
 ```bash
-dotnet publish src/Ilforge.Desktop -c Release -r linux-x64 --self-contained -o dist
+dotnet run --project src/Ilforge.Desktop -- target.dll
 ```
-
-Replacing a method with C# still needs the .NET version the target was built for on the machine.
 
 ### In the browser
 
