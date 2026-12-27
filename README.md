@@ -2,9 +2,9 @@
 dnSpy for linux, more or less, alongside a gef clone.
 A small .NET decompiler and assembly editor for Linux, in the spirit of dnSpy.
 
-**Status:** loading, IL view, search, IL patching, decompiling to C# and compiling C# back
-into a method all work. A separate terminal debugger,
-`coriander`, covers native and .NET programs. Next: a hex view, a resource viewer and debugging in the desktop app.
+**Status:** decompiling to C#, IL and hex views, resources, search, patching IL, compiling C# back
+into a method and exporting a whole C# project all work. A separate terminal debugger,
+`coriander`, covers native and .NET programs. Next: debugging in the desktop app.
 
 **Not supported yet** when replacing a method with C#: instance methods of structs, methods in
 interfaces, and `base` calls into a generic base class. Edit the IL for those.
@@ -29,6 +29,13 @@ It is a native window, with no Wine involved.
 
 For a modern .NET app, open the `.dll` next to the program, not the program itself. Files you
 open are read, never executed, and saving writes a patched copy, so the original is never changed.
+
+| | |
+|---|---|
+| Tabs | Middle-click or Ctrl+click a name, in the tree or in C#, to open it in a new tab. Ctrl+W closes, Ctrl+Tab switches |
+| Hex | The file's bytes, with the selected method or member marked. Patches show up too. Read only |
+| Resources | Text, images and the entries of `.resources` files. Anything else shows as hex. **Save to file** takes it out |
+| Export project | Decompiles everything, patches included, into a folder with a `.csproj`. Large or obfuscated programs may need fixes before they build |
 
 Replacing a method with C# still needs the .NET version the target was built for on the machine.
 

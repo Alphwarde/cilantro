@@ -4,6 +4,7 @@
     <DebugType>none</DebugType>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="logo.png;note.txt" />
     <ProjectReference Include="../Lib/Lib.csproj" />
   </ItemGroup>
 </Project>

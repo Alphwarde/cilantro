@@ -21,13 +21,13 @@ sealed class TreeItem(OpenModule module, string key, string kind, string text, i
     public string Icon => kind switch
     {
         "module" => "▣", "namespace" => "{}", "class" => "C", "struct" => "S", "interface" => "I", "enum" => "E",
-        "delegate" => "D", "method" => "M", "field" => "F", "property" => "P", "event" => "V", _ => "?",
+        "delegate" => "D", "method" => "M", "field" => "F", "property" => "P", "event" => "V", "folder" => "▤", "resource" => "R", _ => "?",
     };
     public bool IsModule => kind == "module";
     public bool IsType => kind is "class" or "struct" or "interface" or "enum" or "delegate";
     public bool IsMethod => kind == "method";
     public bool IsField => kind == "field";
-    public bool IsOther => kind is "property" or "event";
+    public bool IsOther => kind is "property" or "event" or "resource";
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -42,11 +42,17 @@ sealed class TreeItem(OpenModule module, string key, string kind, string text, i
 }
 
 /// <summary>A type or member that can be shown. FullName includes the namespace and outer types.</summary>
-sealed record Entry(uint Token, string Name, string FullName, string Kind, string Display, bool IsType);
+sealed record Entry(uint Token, string Name, string FullName, string Kind, string Display, bool IsType)
+{
+    /// <summary>Has a token, and code that can mention it.</summary>
+    public bool IsCode => Kind is not ("module" or "resource");
+}
 
 /// <summary>An opened file with its tree and lookup tables.</summary>
 sealed class OpenModule
 {
+    public const uint ModuleToken = 1;
+
     public string Path { get; }
     public IModule Engine { get; }
     public ModuleInfo Info { get; }
@@ -55,10 +61,12 @@ sealed class OpenModule
     public Dictionary<uint, Entry> Entries { get; private set; } = null!;
     public Dictionary<string, uint?> Unique { get; private set; } = null!; // null when several share the name
     Dictionary<uint, TreeItem> items = null!;
+    readonly IReadOnlyList<ResourceNode> resources;
 
     public OpenModule(string path, IModule engine)
     {
         (Path, Engine, Info) = (path, engine, engine.Info);
+        resources = engine.GetResources();
         Build(engine.GetTypes(), []);
         Root.SetExpanded(true);
     }
@@ -82,11 +90,22 @@ sealed class OpenModule
         Entries = [];
         Unique = [];
         items = [];
-        Root = new TreeItem(this, "module", "module", Title, 0, null);
+        Root = new TreeItem(this, "module", "module", Title, 0, ModuleToken);
+        items[ModuleToken] = Root;
+        Entries[ModuleToken] = new(ModuleToken, Info.Name, Info.Name, "module", Info.Name, false);
         foreach (var group in types.GroupBy(t => t.Namespace).OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
         {
             var ns = Root.Add(new TreeItem(this, "ns:" + group.Key, "namespace", group.Key.Length > 0 ? group.Key : "-", 1, null));
             foreach (var t in group) AddType(ns, t, group.Key.Length > 0 ? $"{group.Key}.{t.Name}" : t.Name);
+        }
+        if (resources.Count > 0)
+        {
+            var folder = Root.Add(new TreeItem(this, "resources", "folder", "Resources", 1, null));
+            foreach (var r in resources)
+            {
+                var item = AddResource(folder, r, r.Name);
+                foreach (var e in r.Entries) AddResource(item, e, $"{r.Name}/{e.Name}");
+            }
         }
         void Restore(TreeItem i) { if (open.Contains(i.Key)) i.SetExpanded(true); i.Children.ForEach(Restore); }
         Restore(Root);
@@ -97,6 +116,13 @@ sealed class OpenModule
         var item = Index(parent, new Entry(t.Token, t.Name, fullName, t.Kind, t.Name, true));
         foreach (var n in t.Nested) AddType(item, n, $"{fullName}.{n.Name}");
         foreach (var m in t.Members) Index(item, new Entry(m.Token, m.Name, $"{fullName}.{m.Name}", m.Kind, m.Display, false));
+    }
+
+    // Not in Unique: C# doesn't mention resources by these names
+    TreeItem AddResource(TreeItem parent, ResourceNode r, string fullName)
+    {
+        Entries[r.Id] = new(r.Id, r.Name, fullName, "resource", r.Name, false);
+        return items[r.Id] = parent.Add(new TreeItem(this, $"{r.Id:X8}", "resource", r.Name, parent.Depth + 1, r.Id));
     }
 
     TreeItem Index(TreeItem parent, Entry e)

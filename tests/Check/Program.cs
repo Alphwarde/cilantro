@@ -10,6 +10,8 @@ while (!File.Exists(Path.Combine(root, "Directory.Build.props")))
 var config = AppContext.BaseDirectory.Contains($"{Path.DirectorySeparatorChar}Release{Path.DirectorySeparatorChar}") ? "Release" : "Debug";
 var sample = Path.Combine(root, "samples", "CrackMe", "bin", config, "net10.0", "CrackMe.dll");
 
+var withLibrary = Path.Combine(root, "samples", "WithLibrary", "App", "bin", config, "net10.0", "App.dll");
+
 int failed = 0;
 Task("1 load", () =>
 {
@@ -73,6 +75,50 @@ Task("6 compile", () =>
     Assert(good.Ok, "a valid body should compile: " + string.Join("; ", good.Errors));
     Assert(Run(m) == "Licensed!", "the new body should run");
 });
+Task("7 resources", () =>
+{
+    var m = new Engine().Open(withLibrary);
+    var all = m.GetResources();
+    ResourceContent Content(ResourceNode r) => m.GetResource(r.Id);
+    Assert(Content(all.Single(r => r.Name == "App.note.txt")).Text!.StartsWith("A note"), "text should be readable");
+    var logo = Content(all.Single(r => r.Name == "App.logo.png"));
+    Assert(logo.Text is null && logo.Data.SequenceEqual(File.ReadAllBytes(Path.Combine(root, "samples/WithLibrary/App/logo.png"))), "the image should be the same file");
+    var texts = all.Single(r => r.Name == "App.Texts.resources");
+    Assert(Content(texts.Entries.Single(e => e.Name == "Greeting")).Text == "Hello from a resource", "entries of a .resources file");
+    Assert(Content(texts.Entries.Single(e => e.Name == "Logo")).Data.SequenceEqual(logo.Data), "binary entries");
+    Assert(Content(texts).Text!.Contains("Greeting  (String) = Hello"), "the .resources file should list its entries");
+    Assert(m.Decompile(1).Contains("AssemblyCompany"), "the module should show the assembly attributes");
+});
+Task("8 bytes", () =>
+{
+    var m = Open();
+    var file = m.GetBytes(Method(m, "IsLicensed"));
+    Assert(file.Data.SequenceEqual(File.ReadAllBytes(sample)), "unpatched bytes should be the file itself");
+    Assert(file.Data.AsSpan(file.Start, file.Length).SequenceEqual(new byte[] { 0x0A, 0x16, 0x2A }), "IsLicensed is a tiny header, ldc.i4.0, ret");
+    var type = m.GetTypes().First(t => t.Name == "KeyChecker").Token;
+    Assert(m.GetBytes(type) is { Length: > 0, Start: > 0 }, "a type should point at its metadata row");
+    Assert(m.GetBytes(1).Length == 0, "the module has nothing to point at");
+    m.PatchInstruction(Method(m, "IsLicensed"), 0, "ldc.i4.1", "");
+    file = m.GetBytes(Method(m, "IsLicensed"));
+    Assert(file.Data.AsSpan(file.Start, file.Length).SequenceEqual(new byte[] { 0x0A, 0x17, 0x2A }), "a patch should show in the bytes");
+});
+Task("9 export", () =>
+{
+    var folder = Directory.CreateTempSubdirectory("ilforge-export").FullName;
+    try
+    {
+        var m = Open();
+        m.PatchInstruction(Method(m, "IsLicensed"), 0, "ldc.i4.1", "");
+        int seen = 0;
+        Assert(m.ExportProject(folder, (_, _) => Interlocked.Increment(ref seen)) == 0 && seen > 0, "everything should be decompiled");
+        Assert(DotNet("build", folder, "-o", Path.Combine(folder, "out")).Contains("0 Error(s)"), "the exported project should build");
+        Assert(!File.ReadAllText(Path.Combine(folder, "CrackMe.csproj")).Contains("HintPath"), "the project should not point at this computer's copy of .NET");
+        Assert(DotNet(Path.Combine(folder, "out", "CrackMe.dll")).Trim() == "Licensed!", "and run, with the patch");
+        try { m.ExportProject(folder); Assert(false, "a folder with files in it should be refused"); }
+        catch (IOException) { }
+    }
+    finally { Directory.Delete(folder, true); }
+});
 Console.WriteLine(failed == 0 ? "\nEverything passes." : $"\n{failed} left.");
 return failed == 0 ? 0 : 1;
 
@@ -97,6 +143,14 @@ string Run(IModule m)
         return text.Length > 0 ? text : err.Result.Trim();
     }
     finally { Directory.Delete(dir, true); }
+}
+
+string DotNet(params string[] arguments)
+{
+    using var p = Process.Start(new ProcessStartInfo("dotnet", arguments) { RedirectStandardOutput = true, Environment = { ["DOTNET_CLI_UI_LANGUAGE"] = "en", ["MSBUILDDISABLENODEREUSE"] = "1" } })!;
+    var text = p.StandardOutput.ReadToEnd();
+    p.WaitForExit();
+    return text;
 }
 
 void Task(string name, Action body)

@@ -11,6 +11,7 @@
         <StackPanel Orientation="Horizontal" Spacing="4">
           <Button x:Name="OpenButton" Content="Open" ToolTip.Tip="Ctrl+O" />
           <Button x:Name="SaveButton" Content="Save patched" ToolTip.Tip="Ctrl+S" IsEnabled="False" />
+          <Button x:Name="ExportButton" Content="Export project" ToolTip.Tip="Decompile everything into a C# project" IsEnabled="False" />
           <Button x:Name="BackButton" Content="←" ToolTip.Tip="Back (Alt+Left)" AutomationProperties.Name="Back" IsEnabled="False" />
           <Button x:Name="ForwardButton" Content="→" ToolTip.Tip="Forward (Alt+Right)" AutomationProperties.Name="Forward" IsEnabled="False" />
           <Button x:Name="EditButton" Content="Edit method" ToolTip.Tip="Ctrl+E" IsEnabled="False" />
@@ -39,13 +40,31 @@
       </Border>
       <GridSplitter Grid.Column="1" Background="{DynamicResource Line}" />
       <Grid Grid.Column="2" x:Name="Right" RowDefinitions="Auto,*,Auto,0">
+        <StackPanel>
+        <ListBox x:Name="Tabs" AutomationProperties.Name="Open tabs" Background="{DynamicResource Panel}" MaxHeight="96" IsVisible="False">
+          <ListBox.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ListBox.ItemsPanel>
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="local:Tab">
+              <StackPanel Orientation="Horizontal" Background="Transparent" Spacing="4">
+                <TextBlock Text="{Binding Title}" VerticalAlignment="Center" MaxWidth="200" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Tip}" />
+                <Button Content="✕" FontSize="10" Padding="4,1" Background="Transparent" Focusable="False" ToolTip.Tip="Close (Ctrl+W)" AutomationProperties.Name="Close tab" />
+              </StackPanel>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
         <Border Background="{DynamicResource Bar}" Padding="6,3">
+          <DockPanel>
+          <TextBox x:Name="OffsetBox" DockPanel.Dock="Right" Width="150" PlaceholderText="Go to offset (hex)" IsVisible="False" />
+          <Button x:Name="ResourceButton" DockPanel.Dock="Right" Content="Save to file" Margin="4,0" IsVisible="False" />
           <StackPanel Orientation="Horizontal" Spacing="4">
             <RadioButton x:Name="CSharpTab" Content="C#" GroupName="view" Theme="{StaticResource {x:Type ToggleButton}}" IsChecked="True" />
             <RadioButton x:Name="ILTab" Content="IL" GroupName="view" Theme="{StaticResource {x:Type ToggleButton}}" />
+            <RadioButton x:Name="HexTab" Content="Hex" GroupName="view" Theme="{StaticResource {x:Type ToggleButton}}" />
             <TextBlock x:Name="Heading" Classes="dim" VerticalAlignment="Center" Margin="8,0" />
           </StackPanel>
+          </DockPanel>
         </Border>
+        </StackPanel>
         <edit:TextEditor x:Name="Code" Grid.Row="1" IsReadOnly="True" ShowLineNumbers="True" FontFamily="{StaticResource Mono}" FontSize="13"
                          Foreground="{DynamicResource Text}" Background="{DynamicResource Bg}" LineNumbersForeground="{DynamicResource Dim}"
                          HorizontalScrollBarVisibility="Auto" IsVisible="False" />
@@ -61,6 +80,20 @@
             </DataTemplate>
           </ListBox.ItemTemplate>
         </ListBox>
+        <ListBox x:Name="Hex" Grid.Row="1" IsVisible="False" AutomationProperties.Name="Bytes" SelectionMode="Multiple" ScrollViewer.HorizontalScrollBarVisibility="Auto">
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="local:HexRow">
+              <StackPanel Orientation="Horizontal" Background="Transparent">
+                <TextBlock Text="{Binding Label}" Classes="mono dim" Margin="0,0,16,0" />
+                <TextBlock Text="{Binding Before}" Classes="mono" />
+                <TextBlock Text="{Binding Marked}" Classes="mono marked" />
+                <TextBlock Text="{Binding After}" Classes="mono" />
+                <TextBlock Text="{Binding Ascii}" Classes="mono string" Margin="12,0,0,0" />
+              </StackPanel>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+        <Image x:Name="Picture" Grid.Row="1" IsVisible="False" Stretch="Uniform" StretchDirection="DownOnly" Margin="24" AutomationProperties.Name="Image" />
         <StackPanel x:Name="Message" Grid.Row="1" Margin="28,24" Spacing="6">
           <TextBlock x:Name="MessageTitle" FontWeight="Bold" Text="Open a .NET assembly" />
           <SelectableTextBlock x:Name="MessageText" TextWrapping="Wrap" Text="Drop a .dll or .exe here, or press Ctrl+O." />

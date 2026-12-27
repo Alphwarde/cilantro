@@ -18,6 +18,7 @@ public sealed partial class Module
     {
         lock (gate)
         {
+            if (token == module.MDToken.Raw) return Decompiler().DecompileModuleAndAssemblyAttributesToString();
             if (Resolve(token) is not (TypeDef or MethodDef or FieldDef or PropertyDef or EventDef))
                 throw new ArgumentException($"No type or member 0x{token:X8}");
             return Decompiler().DecompileAsString(MetadataTokens.EntityHandle((int)token));
@@ -51,8 +52,11 @@ public sealed partial class Module
         }
     }
 
+    /// <summary>Call after every change to the module.</summary>
     void DropDecompiler()
     {
+        edited = true;
+        patched = null;
         decompiler = null;
         decompiledFile?.Dispose();
         decompiledFile = null;

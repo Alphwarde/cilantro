@@ -3,7 +3,7 @@ namespace Ilforge.Core;
 /// <summary>
 /// One open assembly. The frontend only ever talks to this interface.
 /// Tokens are metadata tokens: 0x02xxxxxx type, 0x04xxxxxx field, 0x06xxxxxx method,
-/// 0x14xxxxxx event, 0x17xxxxxx property.
+/// 0x14xxxxxx event, 0x17xxxxxx property. 0x00000001 is the module itself.
 /// Throw NotImplementedException for anything unfinished; the UI shows its message.
 /// Throw ArgumentException for bad input (unknown token, bad operand).
 /// </summary>
@@ -17,7 +17,7 @@ public interface IModule
     /// <summary>IL of a method. Empty for abstract and extern methods.</summary>
     IReadOnlyList<ILLine> GetIL(uint methodToken);
 
-    /// <summary>C# for a type or member. Must reflect patches made since opening.</summary>
+    /// <summary>C# for a type or member, or the assembly attributes for the module. Must reflect patches made since opening.</summary>
     string Decompile(uint token);
 
     /// <summary>Every ldstr whose string contains <paramref name="text"/>, ignoring case.</summary>
@@ -41,6 +41,19 @@ public interface IModule
 
     /// <summary>Write the patched module. Never touches the original file.</summary>
     void Save(Stream output);
+
+    /// <summary>Files stored inside the assembly.</summary>
+    IReadOnlyList<ResourceNode> GetResources() => throw new NotImplementedException("Resources are not supported here.");
+
+    ResourceContent GetResource(uint id) => throw new NotImplementedException("Resources are not supported here.");
+
+    /// <summary>The whole file with patches made so far, and where the given type or member is in it.</summary>
+    FileBytes GetBytes(uint token) => throw new NotImplementedException("The hex view is not supported here.");
+
+    /// <summary>Decompiles everything into a C# project in an empty folder.</summary>
+    /// <param name="progress">Called with files done and files in total, from any thread.</param>
+    /// <returns>How many parts could not be decompiled. The files say which, and why.</returns>
+    int ExportProject(string folder, Action<int, int>? progress = null) => throw new NotImplementedException("Exporting is not supported here.");
 }
 
 public interface IEngine
@@ -63,5 +76,16 @@ public record ILLine(int Index, uint Offset, string OpCode, string Operand, uint
 
 /// <summary>A place in the code: instruction number Index of method MethodToken.</summary>
 public record Reference(uint MethodToken, string Method, int Index, string Text);
+
+/// <param name="Id">Made up by the engine for entries inside a .resources file.</param>
+/// <param name="Kind">embedded or linked. For an entry, the type of its value.</param>
+/// <param name="Entries">What a .resources file contains.</param>
+public record ResourceNode(uint Id, string Name, string Kind, IReadOnlyList<ResourceNode> Entries);
+
+/// <param name="Text">Null when it isn't text.</param>
+public record ResourceContent(byte[] Data, string? Text);
+
+/// <param name="Length">0 when there is nothing to point at.</param>
+public record FileBytes(byte[] Data, int Start, int Length);
 
 public record CompileResult(bool Ok, IReadOnlyList<string> Errors);

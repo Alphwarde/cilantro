@@ -15,7 +15,8 @@ public sealed partial class Module: IModule{
   readonly object gate = new();      // the web server calls in from several threads
   public Module(string path){
     originalPath = Path.GetFullPath(path);
-    module = ModuleDefMD.Load(File.ReadAllBytes(path));
+    original = File.ReadAllBytes(path);
+    module = ModuleDefMD.Load(original);
   }
 
 public ModuleInfo Info => new(module.Name,module.RuntimeVersion,module.Machine.ToString(),module.EntryPoint?.MDToken.Raw);

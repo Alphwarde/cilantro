@@ -16,6 +16,7 @@ while (!File.Exists(Path.Combine(root, "Directory.Build.props")))
     root = Path.GetDirectoryName(root) ?? throw new Exception("Run this from inside the repo.");
 var config = AppContext.BaseDirectory.Contains($"{Path.DirectorySeparatorChar}Release{Path.DirectorySeparatorChar}") ? "Release" : "Debug";
 var sample = Path.Combine(root, "samples", "CrackMe", "bin", config, "net10.0", "CrackMe.dll");
+var withLibrary = Path.Combine(root, "samples", "WithLibrary", "App", "bin", config, "net10.0", "App.dll");
 var shots = args.FirstOrDefault();
 if (shots is not null) Directory.CreateDirectory(shots);
 
@@ -133,6 +134,119 @@ async Task Checks()
         try { await w.SaveTo(module, sample); Assert(false, "saving over the original should be refused"); }
         catch (IOException) { }
     });
+    var (tabs, hex) = (Get<ListBox>("Tabs"), Get<ListBox>("Hex"));
+    await Check("another file opens in its own tab", async () =>
+    {
+        Assert(tabs.ItemCount == 1, "so far there should be one tab"); Get<RadioButton>("CSharpTab").IsChecked = true;
+        await w.OpenFiles([withLibrary]);
+        await Until(() => code.IsVisible && code.Text.Contains("Triple"));
+        Assert(tabs.ItemCount == 2 && tabs.SelectedIndex == 1, "the new tab should be the active one");
+    });
+    await Check("tabs keep their own place, view and history", async () =>
+    {
+        var work = Item("Work(");
+        w.UpdateLayout();
+        var at = Center(w, Row(tree, work));
+        w.MouseDown(at, MouseButton.Middle);
+        w.MouseUp(at, MouseButton.Middle);
+        await Until(() => tabs.ItemCount == 3 && code.Text.Contains("inside") | code.Text.Contains("77"));
+        Get<RadioButton>("ILTab").IsChecked = true;
+        await Until(() => il.IsVisible);
+        w.KeyPress(Key.Tab, RawInputModifiers.Control | RawInputModifiers.Shift, PhysicalKey.Tab, null);
+        await Until(() => tabs.SelectedIndex == 1 && code.IsVisible && code.Text.Contains("Triple"));
+        Assert(((TreeItem)tree.SelectedItem!).Text.StartsWith("Main("), "the tree should follow the tab");
+        Assert(!Get<Button>("BackButton").IsEnabled, "a new tab has no history of another one");
+        Click(w, Row(tabs, tabs.Items[2]!));
+        await Until(() => il.IsVisible && ((TreeItem)tree.SelectedItem!).Text.StartsWith("Work("));
+        w.UpdateLayout();
+        Shot(w, "6-tabs");
+        w.KeyPress(Key.W, RawInputModifiers.Control, PhysicalKey.W, null);
+        await Until(() => tabs.ItemCount == 2 && code.IsVisible);
+    });
+    await Check("ctrl+click in C# opens a new tab, and a tab comes back where it was", async () =>
+    {
+        w.Height = 400; // small enough to scroll
+        var link = code.Document.GetLocation(code.Text.IndexOf("Meet(", StringComparison.Ordinal));
+        await Until(() => { w.UpdateLayout(); code.ScrollTo(link.Line, link.Column); return code.VerticalOffset > 0; });
+        double before = code.VerticalOffset;
+        ClickText(w, code, code.Text.IndexOf("Meet(", StringComparison.Ordinal) + 1, RawInputModifiers.Control);
+        await Until(() => tabs.ItemCount == 3 && ((TreeItem)tree.SelectedItem!).Text.StartsWith("Meet("));
+        var close = Row(tabs, tabs.SelectedItem!).GetVisualDescendants().OfType<Button>().Single();
+        Click(w, close);
+        await Until(() => tabs.ItemCount == 2 && code.Text.Contains("Triple"));
+        await Task.Delay(100);
+        Assert(Math.Abs(code.VerticalOffset - before) < 1, $"should be back at {before}, not {code.VerticalOffset}");
+        w.Height = 780;
+        w.UpdateLayout();
+    });
+    await Check("resources: text, image, entries and saving", async () =>
+    {
+        async Task Open(string name) { var i = tree.Items.OfType<TreeItem>().Last(i => i.Text == name); Click(w, Row(tree, i)); await Task.Delay(50); }
+        void Unfold(string name) { var i = tree.Items.OfType<TreeItem>().Last(i => i.Text == name); if (!i.IsExpanded) { tree.SelectedItem = i; Row(tree, i).Focus(); w.KeyPress(Key.Right, RawInputModifiers.None, PhysicalKey.ArrowRight, null); } }
+        Unfold("Resources");
+        await Open("App.note.txt");
+        await Until(() => code.IsVisible && code.Text.StartsWith("A note"));
+        await Open("App.logo.png");
+        await Until(() => Get<Image>("Picture").IsVisible);
+        w.UpdateLayout();
+        Shot(w, "7-image");
+        await Open("App.Texts.resources");
+        await Until(() => code.IsVisible && code.Text.Contains("Greeting  (String) = Hello"));
+        Unfold("App.Texts.resources");
+        await Open("Greeting");
+        await Until(() => code.Text == "Hello from a resource");
+        var item = tree.Items.OfType<TreeItem>().Last(i => i.Text == "App.logo.png");
+        var path = Path.GetTempFileName();
+        try
+        {
+            await w.SaveResource(new(item.Module, item.Token!.Value), path);
+            Assert(File.ReadAllBytes(path).SequenceEqual(File.ReadAllBytes(Path.Combine(root, "samples/WithLibrary/App/logo.png"))), "the saved image should be the same");
+        }
+        finally { File.Delete(path); }
+    });
+    await Check("hex view marks the method, and jumps to an offset", async () =>
+    {
+        Click(w, Row(tree, Item("Meet(")));
+        await Until(() => code.IsVisible && code.Text.Contains("Meet"));
+        Get<RadioButton>("HexTab").IsChecked = true;
+        await Until(() => hex.IsVisible);
+        w.UpdateLayout();
+        await Until(() => hex.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Classes.Contains("marked") && t.Text?.Length > 0));
+        Shot(w, "8-hex");
+        var box = Get<TextBox>("OffsetBox");
+        box.Focus();
+        box.Text = "0x0";
+        w.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+        await Until(() => hex.SelectedItem is HexRow { Offset: 0 } r && r.ToString().StartsWith("00000000  4D 5A 90 00") && r.Ascii.StartsWith("MZ"));
+        box.Text = "zzz";
+        w.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+        await Until(() => status.Text!.Contains("in hex"));
+        Get<RadioButton>("CSharpTab").IsChecked = true;
+        await Until(() => code.IsVisible);
+    });
+    await Check("export writes a project", async () =>
+    {
+        var dir = Directory.CreateTempSubdirectory("cilantro-export").FullName;
+        try
+        {
+            await w.ExportTo(((TreeItem)tree.SelectedItem!).Module, Path.Combine(dir, "App"));
+            Assert(status.Text!.StartsWith("Exported to") && !status.Classes.Contains("error"), $"status was: {status.Text}");
+            Assert(Directory.EnumerateFiles(dir, "App.csproj", SearchOption.AllDirectories).Any() && Directory.EnumerateFiles(dir, "App.logo.png", SearchOption.AllDirectories).Any(), "a project file and the resources should be there");
+        }
+        finally { Directory.Delete(dir, true); }
+    });
+    await Check("closing the last tab leaves an empty one", async () =>
+    {
+        while (tabs.IsVisible)
+        {
+            int count = tabs.ItemCount;
+            w.KeyPress(Key.W, RawInputModifiers.Control, PhysicalKey.W, null);
+            await Until(() => tabs.ItemCount < count || !tabs.IsVisible);
+        }
+        Assert(Get<StackPanel>("Message").IsVisible, "the start message should be back");
+        Click(w, Row(tree, Item("Meet(")));
+        await Until(() => code.IsVisible && tabs.ItemCount == 1);
+    });
     await Check("a file that is not .NET gives a clear message", async () =>
     {
         await w.OpenFiles([Path.Combine(root, "README.md")]);
@@ -177,7 +291,7 @@ static Control Row(ListBox list, object item)
 static Point Center(Window w, Control c) => c.TranslatePoint(new Point(Math.Min(c.Bounds.Width / 2, 150), c.Bounds.Height / 2), w)!.Value;
 static void Click(Window w, Control c) { var p = Center(w, c); w.MouseDown(p, MouseButton.Left); w.MouseUp(p, MouseButton.Left); }
 
-static void ClickText(Window w, TextEditor editor, int offset)
+static void ClickText(Window w, TextEditor editor, int offset, RawInputModifiers keys = RawInputModifiers.None)
 {
     w.UpdateLayout();
     var view = editor.TextArea.TextView;
@@ -185,8 +299,8 @@ static void ClickText(Window w, TextEditor editor, int offset)
     var at = view.GetVisualPosition(new TextViewPosition(editor.Document.GetLocation(offset)), AvaloniaEdit.Rendering.VisualYPosition.LineMiddle);
     var p = view.TranslatePoint(at - view.ScrollOffset + new Vector(2, 0), w)!.Value;
     w.MouseMove(p);
-    w.MouseDown(p, MouseButton.Left);
-    w.MouseUp(p, MouseButton.Left);
+    w.MouseDown(p, MouseButton.Left, keys);
+    w.MouseUp(p, MouseButton.Left, keys);
 }
 
 void Shot(Window w, string name)

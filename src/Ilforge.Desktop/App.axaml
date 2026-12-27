@@ -60,6 +60,7 @@
     <Style Selector=":is(TextBlock).mono"><Setter Property="FontFamily" Value="{StaticResource Mono}" /></Style>
     <Style Selector=":is(TextBlock).opcode"><Setter Property="Foreground" Value="{DynamicResource Keyword}" /></Style>
     <Style Selector=":is(TextBlock).string"><Setter Property="Foreground" Value="{DynamicResource String}" /></Style>
+    <Style Selector="TextBlock.marked"><Setter Property="Foreground" Value="{DynamicResource Bg}" /><Setter Property="Background" Value="{DynamicResource Accent}" /></Style>
     <Style Selector=":is(TextBlock).link"><Setter Property="Cursor" Value="Hand" /></Style>
     <Style Selector=":is(TextBlock).link:pointerover"><Setter Property="TextDecorations" Value="Underline" /></Style>
     <Style Selector=":is(TextBlock).icon">
