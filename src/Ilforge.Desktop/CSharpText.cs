@@ -4,13 +4,14 @@ using Avalonia.Controls;
 using Avalonia.Media;
 using AvaloniaEdit.Document;
 using AvaloniaEdit.Rendering;
+using Ilforge.Core;
 
 namespace Ilforge.Desktop;
 
 /// <summary>Colors C# and knows which names lead somewhere.</summary>
 sealed partial class CSharpText(Control owner) : DocumentColorizingTransformer
 {
-    readonly record struct Piece(int Start, int End, string Color, uint? Target);
+    readonly record struct Piece(int Start, int End, string Color, CodeLink? Link, bool Leads);
 
     static readonly HashSet<string> Keywords = [.. ("abstract as base bool break byte case catch char checked class const continue " +
         "decimal default delegate do double else enum event explicit extern false finally fixed float for foreach get goto if implicit " +
@@ -18,37 +19,59 @@ sealed partial class CSharpText(Control owner) : DocumentColorizingTransformer
         "readonly record ref return sbyte sealed set short sizeof stackalloc static string struct switch this throw true try typeof uint " +
         "ulong unchecked unsafe ushort using var virtual void volatile when where while yield async await").Split(' ')];
 
-    [GeneratedRegex("""(?<com>//[^\n]*|/\*[\s\S]*?\*/)|(?<str>\$?@"(?:[^"]|"")*"|@\$"(?:[^"]|"")*"|\$?"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])+')|(?<num>\b\d[\w.]*)|(?<id>[A-Za-z_]\w*)""")]
+    [GeneratedRegex("""(?<com>//[^\n]*|/\*[\s\S]*?\*/)|(?<str>\$?@"(?:[^"]|"")*"|@\$"(?:[^"]|"")*"|\$?"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])+')|(?<num>\b\d[\w.]*)|(?<id>@?[\p{L}_]\w*)""")]
     private static partial Regex Tokens { get; }
 
     List<Piece> pieces = [];
 
-    /// <summary>Links go by name, so only names that mean one thing in the module get one.</summary>
-    public void Read(string text, OpenModule? module = null, uint current = 0)
+    /// <summary>The thing whose every mention is marked, or 0.</summary>
+    public int Selected { get; set; }
+
+    /// <param name="links">What the names mean. Without them, colors are a guess from how the text looks.</param>
+    /// <param name="current">What is on screen, which needs no link to itself.</param>
+    public void Read(string text, IReadOnlyList<CodeLink>? links = null, uint current = 0)
     {
         var list = new List<Piece>();
+        Selected = 0;
+        int next = 0;
         foreach (Match m in Tokens.Matches(text))
         {
-            int end = m.Index + m.Length;
-            if (m.Groups["com"].Success) list.Add(new(m.Index, end, "Comment", null));
-            else if (m.Groups["str"].Success) list.Add(new(m.Index, end, "String", null));
-            else if (m.Groups["num"].Success) list.Add(new(m.Index, end, "Number", null));
-            else if (Keywords.Contains(m.Value)) list.Add(new(m.Index, end, "Keyword", null));
-            else
+            int at = m.Index, end = m.Index + m.Length;
+            string color = m.Groups["com"].Success ? "Comment" : m.Groups["str"].Success ? "String" : m.Groups["num"].Success ? "Number"
+                : Keywords.Contains(m.Value) ? "Keyword" : links is null && end < text.Length && text[end] == '(' ? "Method" : "Text";
+            // An interpolated string has names inside
+            for (; links is not null && next < links.Count && links[next].Start < end; next++)
             {
-                var entry = module?.Unique.GetValueOrDefault(m.Value) is uint t ? module.Entries[t] : null;
-                bool call = end < text.Length && text[end] == '(';
-                var color = entry is { IsType: true } ? "Type" : entry?.Kind == "method" || entry is null && call ? "Method" : "Text";
-                list.Add(new(m.Index, end, color, entry is not null && entry.Token != current ? entry.Token : null));
+                var link = links[next];
+                if (link.Start < at) continue;
+                if (link.Start > at) list.Add(new(at, link.Start, color, null, false));
+                at = link.Start + link.Length;
+                list.Add(new(link.Start, at, color == "Keyword" ? color : link.Kind switch { "type" or "constructor" => "Type", "method" => "Method", _ => "Text" },
+                    link, link.Token != 0 && !(link.File is null && link.Token == current)));
             }
+            if (at < end) list.Add(new(at, end, color, null, false));
         }
         pieces = list;
     }
 
-    public uint? TargetAt(int offset)
+    /// <summary>What is written there, if it is a name with a meaning.</summary>
+    public CodeLink? LinkAt(int offset) => PieceAt(offset)?.Link;
+
+    /// <summary>The same, but only if there is somewhere to go.</summary>
+    public CodeLink? TargetAt(int offset) => PieceAt(offset) is { Leads: true } p ? p.Link : null;
+
+    Piece? PieceAt(int offset)
     {
         int i = First(offset);
-        return i < pieces.Count && pieces[i].Start <= offset ? pieces[i].Target : null;
+        return i < pieces.Count && pieces[i].Start <= offset ? pieces[i] : null;
+    }
+
+    /// <summary>Every mention of the selected thing in a part of the text.</summary>
+    public IEnumerable<(int Start, int End)> Mentions(int from, int to)
+    {
+        if (Selected == 0) yield break;
+        for (int i = First(from); i < pieces.Count && pieces[i].Start < to; i++)
+            if (pieces[i].Link?.Id == Selected) yield return (pieces[i].Start, pieces[i].End);
     }
 
     /// <summary>The first piece that ends after the offset.</summary>
@@ -83,5 +106,19 @@ sealed partial class CSharpText(Control owner) : DocumentColorizingTransformer
         var lines = text[(open + 1)..close].TrimEnd().Split('\n').SkipWhile(string.IsNullOrWhiteSpace).ToList();
         int pad = lines.Where(l => l.Trim().Length > 0).Select(l => l.Length - l.TrimStart().Length).DefaultIfEmpty(0).Min();
         return string.Join("\n", lines.Select(l => l.Length >= pad ? l[pad..] : ""));
+    }
+}
+
+/// <summary>Marks every mention of the name the caret is on.</summary>
+sealed class SameNames(Control owner, CSharpText names) : IBackgroundRenderer
+{
+    public KnownLayer Layer => KnownLayer.Selection;
+
+    public void Draw(TextView view, DrawingContext context)
+    {
+        if (names.Selected == 0 || !view.VisualLinesValid || view.VisualLines.Count == 0 || !owner.TryFindResource("Same", owner.ActualThemeVariant, out var found) || found is not IBrush brush) return;
+        foreach (var (start, end) in names.Mentions(view.VisualLines[0].FirstDocumentLine.Offset, view.VisualLines[^1].LastDocumentLine.EndOffset))
+            foreach (var box in BackgroundGeometryBuilder.GetRectsForSegment(view, new TextSegment { StartOffset = start, EndOffset = end }))
+                context.FillRectangle(brush, box, 2);
     }
 }

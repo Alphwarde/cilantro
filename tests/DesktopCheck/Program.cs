@@ -17,6 +17,7 @@ while (!File.Exists(Path.Combine(root, "Directory.Build.props")))
 var config = AppContext.BaseDirectory.Contains($"{Path.DirectorySeparatorChar}Release{Path.DirectorySeparatorChar}") ? "Release" : "Debug";
 var sample = Path.Combine(root, "samples", "CrackMe", "bin", config, "net10.0", "CrackMe.dll");
 var withLibrary = Path.Combine(root, "samples", "WithLibrary", "App", "bin", config, "net10.0", "App.dll");
+var shapes = Path.Combine(root, "samples", "Shapes", "bin", config, "net10.0", "Shapes.dll");
 var shots = args.FirstOrDefault();
 if (shots is not null) Directory.CreateDirectory(shots);
 
@@ -103,7 +104,7 @@ async Task Checks()
         Get<TextBox>("SearchBox").Text = "no way";
         await w.Search();
         Assert(results.Items.OfType<ResultRow>().Count(r => r.Text.Contains("No way.")) == 1, "the new string should be found once");
-        await w.Go(((ResultRow)results.Items[0]!).Place);
+        await w.Go(((ResultRow)results.Items[0]!).Place!);
         Assert(il.SelectedItem is ILRow { Operand: "\"No way.\"" }, "opening a result should select the instruction");
         Click(w, Row(tree, Item("IsLicensed")));
         await Until(() => ((TreeItem)tree.SelectedItem!).Text.StartsWith("IsLicensed"));
@@ -253,12 +254,334 @@ async Task Checks()
         Click(w, Row(tree, Item("Meet(")));
         await Until(() => code.IsVisible && tabs.ItemCount == 1);
     });
+    await ToolChecks(w);
     if (OperatingSystem.IsLinux()) await DebuggingChecks(w);
     else Console.WriteLine("Debugging needs Linux, so its checks were skipped.");
     await Check("a file that is not .NET gives a clear message", async () =>
     {
         await w.OpenFiles([Path.Combine(root, "README.md")]);
         Assert(status.Text!.Contains("is not a .NET assembly"), $"status was: {status.Text}");
+    });
+}
+
+async Task ToolChecks(MainWindow w)
+{
+    T Get<T>(string name) where T : Control => w.FindControl<T>(name)!;
+    var (tree, il, code, status, hex) = (Get<ListBox>("Tree"), Get<ListBox>("IL"), Get<TextEditor>("Code"), Get<TextBlock>("Status"), Get<ListBox>("Hex"));
+    var results = Get<ListBox>("ResultList");
+    OpenModule Module(string name) => tree.Items.OfType<TreeItem>().First(i => i.IsModule && i.Text.StartsWith(name)).Module;
+    Place At(string fullName) { var m = Module("Shapes"); return new(m, m.Entries.Values.First(e => e.FullName == fullName).Token); }
+    bool Has(string fullName) => Module("Shapes").Entries.Values.Any(e => e.FullName == fullName);
+    ILRow IL(int index) => il.Items.OfType<ILRow>().ElementAt(index);
+    IEnumerable<string> Found() => results.Items.OfType<ResultRow>().Select(r => r.Name);
+    void Key_(Key key, RawInputModifiers with = RawInputModifiers.None) => w.KeyPress(key, with, PhysicalKey.None, null);
+    static IEnumerable<T> In<T>(Window d) where T : Control => d.GetVisualDescendants().OfType<T>();
+    static void Answer(Window d, string button) => Press(In<Button>(d).Single(b => b.Content as string == button));
+    // Opens the menu the way a right click does, and picks a line of it
+    async Task Menu(Control on, Control at, string text)
+    {
+        w.UpdateLayout();
+        var p = Center(w, at);
+        w.MouseDown(p, MouseButton.Right);
+        w.MouseUp(p, MouseButton.Right);
+        await Until(() => on.ContextMenu!.IsOpen);
+        var item = on.ContextMenu!.Items.OfType<MenuItem>().Single(i => i.Header as string == text && i.IsVisible);
+        Assert(item.IsEnabled, $"{text} should be possible");
+        item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        on.ContextMenu.Close();
+    }
+    async Task TreeMenu(string row, string text) => await Menu(tree, Row(tree, tree.Items.OfType<TreeItem>().Last(i => i.Text.StartsWith(row))), text);
+
+    await Check("undo and redo with the keyboard", async () =>
+    {
+        foreach (var m in tree.Items.OfType<TreeItem>().Where(i => i.IsModule).Select(i => i.Module).ToList()) await w.CloseModule(m, ask: false);
+        await w.OpenFiles([shapes]);
+        Get<RadioButton>("CSharpTab").IsChecked = true;
+        await w.Go(At("Shapes.Program.Safe"));
+        await w.Compile(At("Shapes.Program.Safe"), "return text.Length;");
+        await Until(() => code.Text.Contains("text.Length"));
+        Assert(tree.Items.OfType<TreeItem>().First().Text.EndsWith("*"), "marked as changed");
+        Key_(Key.Z, RawInputModifiers.Control);
+        await Until(() => code.Text.Contains("int.Parse") && status.Text!.StartsWith("Undone"));
+        Assert(!tree.Items.OfType<TreeItem>().First().Text.EndsWith("*"), "not changed any more");
+        Key_(Key.Y, RawInputModifiers.Control);
+        await Until(() => code.Text.Contains("text.Length"));
+        Key_(Key.Z, RawInputModifiers.Control);
+        await Until(() => code.Text.Contains("int.Parse"));
+    });
+    await Check("IL: insert, nop, remove, reverse and edit everything as text", async () =>
+    {
+        Get<RadioButton>("ILTab").IsChecked = true;
+        await Until(() => il.IsVisible);
+        int count = il.ItemCount;
+        Click(w, Row(il, IL(0)));
+        Key_(Key.Insert);
+        var dialog = await Dialog(w);
+        In<TextBox>(dialog).First().Text = "ldstr";
+        In<TextBox>(dialog).ElementAt(1).Text = "\"hi\"";
+        Answer(dialog, "Apply");
+        await Until(() => il.ItemCount == count + 1 && IL(0).Operand == "\"hi\"");
+        await Menu(il, Row(il, IL(0)), "Insert after...");
+        dialog = await Dialog(w);
+        In<TextBox>(dialog).First().Text = "call";
+        In<TextBox>(dialog).ElementAt(1).Text = "System.Console::WriteLine(string)";
+        Answer(dialog, "Apply");
+        await Until(() => il.ItemCount == count + 2 && IL(1).OpCode == "call");
+        var here = Center(w, Row(il, IL(0)));
+        w.MouseDown(here, MouseButton.Left, RawInputModifiers.Control); w.MouseUp(here, MouseButton.Left, RawInputModifiers.Control);
+        Assert(il.SelectedItems!.Count == 2, "two lines should be selected");
+        await Menu(il, Row(il, IL(1)), "Remove");
+        await Until(() => il.ItemCount == count);
+        Key_(Key.E, RawInputModifiers.Control | RawInputModifiers.Shift);
+        dialog = await Dialog(w);
+        var editor = In<TextEditor>(dialog).Single();
+        Assert(editor.Text.Contains(".handlers"), $"the text should have everything: {editor.Text}");
+        Shot(dialog, "13-edit-il-text");
+        editor.Text = ".code\nldc.i4 5\nbroken";
+        Answer(dialog, "Apply");
+        await Until(() => In<TextBlock>(dialog).Any(t => t.Text?.Contains("Line 3") == true));
+        editor.Text = ".code\nldc.i4 5\nret";
+        Answer(dialog, "Apply");
+        await Until(() => il.ItemCount == 2);
+        await w.Undo(); await w.Undo(); await w.Undo(); await w.Undo();
+        Assert(!Module("Shapes").Patched && il.ItemCount == count, "all undone");
+    });
+    await Check("rename, properties and attributes", async () =>
+    {
+        Get<RadioButton>("CSharpTab").IsChecked = true;
+        await w.Go(At("Shapes.Program.Main"));
+        await Until(() => code.Text.Contains("Raise()"));
+        // On the name in the code, not on the method that is on screen
+        code.TextArea.Focus();
+        code.CaretOffset = code.Text.IndexOf("Raise()", StringComparison.Ordinal);
+        Key_(Key.F2);
+        var dialog = await Dialog(w);
+        Assert(In<TextBox>(dialog).Single().Text == "Raise", "the name under the caret should be the one to change");
+        In<TextBox>(dialog).Single().Text = "Lift";
+        Answer(dialog, "Apply");
+        await Until(() => code.Text.Contains("counter.Lift()") && Has("Shapes.Counter.Lift"));
+        await w.Go(At("Shapes.Counter"));
+        await TreeMenu("Counter", "Properties...");
+        dialog = await Dialog(w);
+        Shot(dialog, "14-properties");
+        In<ComboBox>(dialog).First(c => c.ItemsSource!.Cast<string>().Contains("internal")).SelectedItem = "internal";
+        Answer(dialog, "Apply");
+        await Until(() => code.Text.Contains("internal class Counter"));
+        await TreeMenu("Counter", "Attributes...");
+        dialog = await Dialog(w);
+        In<TextEditor>(dialog).Single().Text = "[Obsolete(\"no more\")]";
+        Answer(dialog, "Compile");
+        await Until(() => code.Text.Contains("no more"));
+    });
+    await Check("adding and deleting types and members", async () =>
+    {
+        await TreeMenu("Shapes", "Add types...");
+        var dialog = await Dialog(w);
+        In<TextEditor>(dialog).Single().Text = "namespace New; public class Fresh { public int Two => 2; }";
+        Answer(dialog, "Compile");
+        await Until(() => code.Text.Contains("class Fresh") && Has("New.Fresh"));
+        await TreeMenu("Fresh", "Add members...");
+        dialog = await Dialog(w);
+        In<TextEditor>(dialog).Single().Text = "public string Name() => new[] { 1, 2 }.Sum(x => x * Two).ToString();";
+        Answer(dialog, "Compile");
+        await Until(() => code.Text.Contains("Name()") && Has("New.Fresh.Name"));
+        await w.Go(At("New.Fresh.Two"));
+        tree.ContainerFromItem(tree.SelectedItem!)!.Focus();
+        Key_(Key.Delete);
+        dialog = await Dialog(w);
+        Answer(dialog, "Delete");
+        await Until(() => status.Text!.Contains("still used"));
+        await w.Go(At("Shapes.Pair`1"));
+        await w.Go(At("New.Fresh.Name"));
+        await w.OpenTab(At("New.Fresh"));
+        await TreeMenu("Fresh", "Delete");
+        dialog = await Dialog(w);
+        Answer(dialog, "Delete");
+        await Until(() => !Has("New.Fresh"));
+        Assert(w.Undo() is { } undo && await Task.WhenAny(undo, Task.Delay(5000)) == undo && Has("New.Fresh.Name"), "and back");
+        for (int i = 0; i < 6 && Module("Shapes").Patched; i++) await w.Undo();
+        Assert(!Module("Shapes").Patched && !Has("New.Fresh"), "everything can be undone");
+        Key_(Key.W, RawInputModifiers.Control);
+    });
+    await Check("analysis goes from use to use", async () =>
+    {
+        await w.Go(At("Shapes.Square"));
+        await TreeMenu("Square", "Analyze");
+        await Until(() => Found().Contains("Shapes.Circle"));
+        w.UpdateLayout();
+        Shot(w, "15-analyze");
+        var main = results.Items.OfType<ResultRow>().First(r => r.Name == "Shapes.Program.Main");
+        int before = results.ItemCount;
+        Click(w, Row(results, main).GetVisualDescendants().OfType<TextBlock>().First(t => Equals(t.Tag, "arrow")));
+        await Until(() => results.ItemCount > before && Found().Any(n => n.StartsWith("Uses (")));
+        Click(w, Row(results, main).GetVisualDescendants().OfType<TextBlock>().First(t => Equals(t.Tag, "arrow")));
+        await Until(() => results.ItemCount == before);
+        await w.Open(main);
+        await Until(() => code.IsVisible && code.Text.Contains("static void Main"));
+        Assert(code.Document.GetText(code.Document.GetLineByNumber(code.TextArea.Caret.Line)).Contains("IShape[] array ="), "it should go to the line that uses it");
+    });
+    await Check("names lead into other files, and their uses are found from there", async () =>
+    {
+        await Bring(w, code, code.Text.IndexOf("Triple(", StringComparison.Ordinal));
+        ClickText(w, code, code.Text.IndexOf("Triple(", StringComparison.Ordinal) + 1);
+        await Until(() => code.Text.Contains("* 3") && tree.Items.OfType<TreeItem>().Any(i => i.IsModule && i.Text.StartsWith("Lib")));
+        w.Focus();
+        Key_(Key.X);
+        await Until(() => Found().Contains("Shapes.Program.Main"));
+        await w.Go(At("Shapes.Program.Main"));
+        Get<RadioButton>("ILTab").IsChecked = true;
+        await Until(() => il.IsVisible);
+        var call = il.Items.OfType<ILRow>().First(r => r.Operand.Contains("Triple"));
+        Click(w, Row(il, call).GetVisualDescendants().OfType<TextBlock>().First(t => Equals(t.Tag, "operand")));
+        await Until(() => il.Items.OfType<ILRow>().Any(r => r.OpCode == "mul"));
+        await w.CloseModule(Module("Lib"), ask: false);
+        Get<RadioButton>("CSharpTab").IsChecked = true;
+        // From the list of references too
+        var folder = tree.Items.OfType<TreeItem>().First(i => i.Text == "References");
+        Click(w, Row(tree, folder).GetVisualDescendants().OfType<TextBlock>().First(t => Equals(t.Tag, "arrow")));
+        await TreeMenu("Lib", "Open this file");
+        await Until(() => code.IsVisible && code.Text.Contains("AssemblyTitle(\"Lib\")"));
+        await w.CloseModule(Module("Lib"), ask: false);
+    });
+    await Check("the same name is marked everywhere, and says what it is", async () =>
+    {
+        await w.Go(At("Shapes.Program.Main"));
+        await Until(() => code.IsVisible && code.Text.Contains("point.Move"));
+        code.CaretOffset = code.Text.IndexOf("point.Move", StringComparison.Ordinal);
+        await Bring(w, code, code.CaretOffset);
+        Shot(w, "16-same-name");
+        var view = code.TextArea.TextView;
+        var at = view.GetVisualPosition(new TextViewPosition(code.Document.GetLocation(code.CaretOffset + 2)), AvaloniaEdit.Rendering.VisualYPosition.LineMiddle);
+        w.MouseMove(view.TranslatePoint(at - view.ScrollOffset, w)!.Value);
+        await Until(() => ToolTip.GetTip(view) as string == "Point point");
+        w.MouseMove(new(5, 5));
+        await Until(() => ToolTip.GetTip(view) is null);
+    });
+    await Check("IL of a whole type, and the structure of the file", async () =>
+    {
+        await w.Go(At("Shapes.Square"));
+        Get<RadioButton>("ILTab").IsChecked = true;
+        await Until(() => code.IsVisible && code.Text.Contains(".class /*"));
+        Get<RadioButton>("CSharpTab").IsChecked = true;
+        var table = Module("Shapes").Entries.Values.Single(e => e.Name == "02 TypeDef");
+        await w.Go(new(Module("Shapes"), table.Token));
+        await Until(() => code.IsVisible && code.Text.Contains("\"Square\""));
+        w.UpdateLayout();
+        Shot(w, "17-structure");
+        Get<RadioButton>("HexTab").IsChecked = true;
+        await Until(() => hex.IsVisible);
+        Get<RadioButton>("CSharpTab").IsChecked = true;
+    });
+    await Check("search by kind and by pattern", async () =>
+    {
+        async Task<List<string>> For(string kind, string text) { Get<ComboBox>("SearchKind").SelectedItem = kind; Get<TextBox>("SearchBox").Text = text; await w.Search(); return [.. Found()]; }
+        Assert((await For("Types", "square")).SequenceEqual(["Shapes.Square"]), "only the type");
+        Assert((await For("Methods", "/^get_.*a$/")).Count == 3, "a regular expression");
+        Assert((await For("Numbers", "42")).SequenceEqual(["Program.Main"]), "a number: " + string.Join(", ", Found()));
+        Assert((await For("Strings", "/^ldstr.*cha.*/")).Count > 0 || (await For("Strings", "/changed/")).Count == 1, "strings by pattern");
+        Assert((await For("Everything", "Shapes.Point.Mo")).Contains("Shapes.Point.Move"), "part of a full name");
+        try { await For("Everything", "/(/"); Assert(false, "a broken pattern should be refused"); }
+        catch (ArgumentException) { }
+    });
+    await Check("changing and finding bytes", async () =>
+    {
+        w.OwnedWindows.ToList().ForEach(d => d.Close());
+        await w.Go(At("Shapes.Program.Main"));
+        Get<RadioButton>("HexTab").IsChecked = true;
+        await Until(() => hex.IsVisible);
+        hex.Focus();
+        Key_(Key.F, RawInputModifiers.Control);
+        var dialog = await Dialog(w);
+        In<TextBox>(dialog).Single().Text = "\"changed \"";
+        Answer(dialog, "Apply");
+        await Until(() => !dialog.IsVisible && status.Text!.StartsWith("Found at"));
+        int at = Convert.ToInt32(status.Text!.Split(' ')[^1], 16);
+        w.UpdateLayout();
+        Shot(w, "18-find-bytes");
+        await w.SetBytes(At("Shapes.Program.Main"), at, [(byte)'C']);
+        Get<TextBox>("SearchBox").Text = "Changed ";
+        Get<ComboBox>("SearchKind").SelectedItem = "Strings";
+        await w.Search();
+        Assert(results.Items.OfType<ResultRow>().Any(r => r.Text.Contains("\"Changed ")), "the string in the program should be different");
+        await w.Undo();
+        Get<RadioButton>("CSharpTab").IsChecked = true;
+        Get<ComboBox>("SearchKind").SelectedIndex = 0;
+    });
+    await Check("resources can be replaced", async () =>
+    {
+        await w.OpenFiles([withLibrary]);
+        var m = Module("App");
+        var note = new Place(m, m.Entries.Values.Single(e => e.Name == "App.note.txt").Token);
+        await w.Go(note);
+        var file = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(file, "another note");
+            await w.ReplaceResource(note, file);
+            await Until(() => code.IsVisible && code.Text == "another note" && m.Patched);
+            await w.SetBytes(note, 0, "A"u8.ToArray());
+            await Until(() => code.Text == "Another note");
+        }
+        finally { File.Delete(file); }
+        await w.CloseModule(m, ask: false);
+    });
+    await Check("bookmarks, and going to a token", async () =>
+    {
+        await w.Go(At("Shapes.Program.Main"));
+        await Until(() => code.IsVisible && code.Text.Contains("point.Move"));
+        code.TextArea.Caret.Line = code.Document.GetLineByOffset(code.Text.IndexOf("point.Move", StringComparison.Ordinal)).LineNumber;
+        await w.ToggleBookmark();
+        Assert(results.Items.OfType<ResultRow>().Single() is { Name: "Shapes.Program.Main", Text: "point.Move(10);" }, "the bookmark should be listed");
+        Key_(Key.G, RawInputModifiers.Control);
+        var dialog = await Dialog(w);
+        In<TextBox>(dialog).Single().Text = $"{At("Shapes.Counter").Token:X8}";
+        Answer(dialog, "Apply");
+        await Until(() => code.Text.Contains("class Counter"));
+        await w.Open((ResultRow)results.Items[0]!);
+        await Until(() => code.Text.Contains("point.Move"));
+        Assert(code.Document.GetText(code.Document.GetLineByNumber(code.TextArea.Caret.Line)).Contains("point.Move"), "at the same line");
+        await w.ToggleBookmark();
+        Assert(results.ItemCount == 0, "again takes it away");
+    });
+    await Check("decompiler options and the menus", async () =>
+    {
+        var bar = Get<Menu>("MainMenu");
+        var view = bar.Items.OfType<MenuItem>().Single(i => i.Header as string == "_View");
+        Click(w, bar.Items.OfType<MenuItem>().Single(i => i.Header as string == "_Edit"));
+        await Task.Delay(100);
+        w.UpdateLayout();
+        Shot(w, "19-menu");
+        bar.Close();
+        await w.Go(At("Shapes.Program.Main"));
+        async Task Set(string option, bool on)
+        {
+            view.Items.OfType<MenuItem>().Single(i => i.Header as string == "Decompiler options...").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var dialog = await Dialog(w);
+            In<CheckBox>(dialog).Single(c => Avalonia.Automation.AutomationProperties.GetName(c) == option).IsChecked = on;
+            if (!on) Shot(dialog, "20-options");
+            Answer(dialog, "Apply");
+        }
+        await Set("foreach", false);
+        await Until(() => code.IsVisible && !code.Text.Contains("foreach") && code.Text.Contains("static void Main"));
+        await Set("foreach", true);
+        await Until(() => code.Text.Contains("foreach"));
+    });
+    await Check("settings are kept, and the files open again", async () =>
+    {
+        var file = Path.Combine(cache, "settings.json");
+        var first = new MainWindow(Preferences.Load(file));
+        first.Show();
+        await first.OpenFiles([sample, withLibrary]);
+        first.Close();
+        var kept = Preferences.Load(file);
+        Assert(kept.Files.SequenceEqual([sample, withLibrary]), "both files should be remembered");
+        var second = new MainWindow(kept);
+        second.Show();
+        await second.Reopen();
+        Assert(second.FindControl<ListBox>("Tree")!.Items.OfType<TreeItem>().Count(i => i.IsModule) == 2, "and open again");
+        second.Close();
+        File.WriteAllText(file, "{ broken");
+        Assert(Preferences.Load(file).Files.Count == 0, "a broken file is no problem");
     });
 }
 
@@ -285,6 +608,7 @@ async Task DebuggingChecks(MainWindow w)
         w.MouseDown(p, MouseButton.Left);
         w.MouseUp(p, MouseButton.Left);
     }
+    string only = "";
     // The line that is marked, read the way the user sees it
     string Current() => margin.Marks.Current is > 0 and var n ? code.Document.GetText(code.Document.GetLineByNumber(n)).Trim() : "";
     async Task Run(string arguments, bool stopAtStart = false, bool exceptions = false)
@@ -293,9 +617,10 @@ async Task DebuggingChecks(MainWindow w)
         Key_(Key.F5);
         var dialog = await Dialog(w);
         Assert(dialog.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains("for real") == true), "it should say that the program really runs");
-        dialog.GetVisualDescendants().OfType<TextBox>().Single().Text = arguments;
+        dialog.GetVisualDescendants().OfType<TextBox>().First().Text = arguments;
         var boxes = dialog.GetVisualDescendants().OfType<CheckBox>().ToList();
         (boxes[0].IsChecked, boxes[1].IsChecked) = (stopAtStart, exceptions);
+        dialog.GetVisualDescendants().OfType<TextBox>().Last().Text = only;
         Shot(dialog, "9-start");
         Press(dialog.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == "Run"));
         await Until(() => !dialog.IsVisible);
@@ -391,6 +716,41 @@ async Task DebuggingChecks(MainWindow w)
         await Until(() => status.Text == "Stopped the program");
         foreach (var x in w.Debugger.Breakpoints.ToList()) await w.Debugger.Remove(x);
     });
+    await Check("debugging: running to the cursor, and breakpoints that count, print or are off", async () =>
+    {
+        await w.ToggleBreakpoint(LineWith("!= Secret[i]"));
+        var b = (Breakpoint)breakpoints.Items[0]!;
+        await w.Debugger.Change(b, () => b.FromHit = 3);
+        await Run("ilforgX");
+        await Until(() => Paused() && Has("i", "2"));
+        Assert(b.Hits == 3 && state.Text == "Stopped at a breakpoint", $"hit {b.Hits} times");
+        await w.Debugger.Change(b, () => (b.FromHit, b.Message) = (1, "i is {i}"));
+        code.TextArea.Caret.Line = LineWith("return false") is var line && code.Text.LastIndexOf("return false", StringComparison.Ordinal) is var last ? code.Document.GetLineByOffset(last).LineNumber : line;
+        Key_(Key.F10, RawInputModifiers.Control);
+        await Until(() => Paused() && Current() == "return false;");
+        Assert(output.Text!.Contains("i is 3\ni is 4\n") && !output.Text.Contains("i is 2"), $"output was: {output.Text}");
+        w.UpdateLayout();
+        Shot(w, "21-breakpoints");
+        Get<TabControl>("DebugTabs").SelectedIndex = 3;
+        w.UpdateLayout();
+        var files = Get<ListBox>("LoadedFiles").Items.OfType<FileRow>().ToList();
+        Assert(files.Any(f => f.Path == sample) && files.Any(f => f.Name == "System.Private.CoreLib.dll"), "the loaded files: " + string.Join(", ", files));
+        Get<TabControl>("DebugTabs").SelectedIndex = 0;
+        // What a name is worth, without typing it
+        var view = code.TextArea.TextView;
+        await Bring(w, code, code.Text.IndexOf("key.Length", StringComparison.Ordinal));
+        var at = view.GetVisualPosition(new TextViewPosition(code.Document.GetLocation(code.Text.IndexOf("key.Length", StringComparison.Ordinal) + 1)), AvaloniaEdit.Rendering.VisualYPosition.LineMiddle);
+        w.MouseMove(view.TranslatePoint(at - view.ScrollOffset, w)!.Value);
+        await Until(() => (ToolTip.GetTip(view) as string)?.StartsWith("key = \"ilforgX\"") == true);
+        w.MouseMove(new(5, 5));
+        Key_(Key.F5, RawInputModifiers.Shift);
+        await Until(() => status.Text == "Stopped the program");
+        await w.Debugger.Change(b, () => b.IsEnabled = false);
+        await Run("ilforgX");
+        await Finished("exit code 1");
+        Assert(b.Hits == 0, "a breakpoint that is off does nothing");
+        await w.Debugger.Remove(b);
+    });
     await Check("debugging: runs with the patches made in the window", async () =>
     {
         var module = ((TreeItem)tree.Items[0]!).Module;
@@ -458,6 +818,18 @@ async Task DebuggingChecks(MainWindow w)
         Key_(Key.F5, RawInputModifiers.Shift);
         await Until(() => status.Text == "Stopped the program");
     });
+    await Check("debugging: only some exceptions", async () =>
+    {
+        only = "System.InvalidCastException";
+        await Run("", exceptions: true);
+        await Finished("exit code 0");
+        only = "System.FormatException";
+        await Run("", exceptions: true);
+        await Until(() => Paused() && state.Text!.Contains("System.FormatException"));
+        only = "";
+        Key_(Key.F5, RawInputModifiers.Shift);
+        await Until(() => status.Text == "Stopped the program");
+    });
     await Check("debugging: a running program can be stopped and gets typed input", async () =>
     {
         if (Environment.GetEnvironmentVariable("CILANTRO_ECHO") is not { } echo) { Console.WriteLine("       (skipped: CILANTRO_ECHO is not set)"); return; }
@@ -488,13 +860,14 @@ async Task Check(string name, Func<Task> body)
     {
         failed++;
         Console.WriteLine($"[FAIL] {name}: {e.Message}");
+        Console.WriteLine("       at " + e.StackTrace?.Split('\n').LastOrDefault(l => l.Contains("Program.cs:line") && !l.Contains("g__Check|"))?.Trim());
+        Console.WriteLine($"       status: {window!.FindControl<TextBlock>("Status")!.Text}");
+        Shot(window, "failed-" + failed);
         if (name.StartsWith("debugging"))
         {
             string Text(string box) => window!.FindControl<TextBlock>(box)!.Text ?? "";
             Console.WriteLine($"       status: {Text("Status")} | {window!.Debugger.State} | {Text("DebugStatus")} | {Text("Heading")}");
             Console.WriteLine("       variables: " + string.Join(", ", window.FindControl<ListBox>("Values")!.Items.OfType<ValueRow>().Select(v => $"{v.Name} = {v.Value}")));
-            Console.WriteLine("       at " + e.StackTrace?.Split('\n').FirstOrDefault(l => l.Contains("DebuggingChecks"))?.Trim());
-            Shot(window, "failed-" + failed);
             await window.Debugger.Stop();
         }
         foreach (var dialog in window!.OwnedWindows.ToList()) dialog.Close(); // so the next check can go on
@@ -526,6 +899,21 @@ static Control Row(ListBox list, object item)
 }
 static Point Center(Window w, Control c) => c.TranslatePoint(new Point(Math.Min(c.Bounds.Width / 2, 150), c.Bounds.Height / 2), w)!.Value;
 static void Click(Window w, Control c) { var p = Center(w, c); w.MouseDown(p, MouseButton.Left); w.MouseUp(p, MouseButton.Left); }
+
+static async Task Bring(Window w, TextEditor editor, int offset)
+{
+    await Task.Delay(100); // the window may still be scrolling to where it was asked to go
+    int line = editor.Document.GetLocation(offset).Line;
+    var view = editor.TextArea.TextView;
+    await Until(() =>
+    {
+        w.UpdateLayout();
+        editor.ScrollTo(line, 1);
+        w.UpdateLayout();
+        double top = view.GetVisualTopByDocumentLine(line) - view.VerticalOffset;
+        return top >= 0 && top + view.DefaultLineHeight < view.Bounds.Height;
+    });
+}
 
 static void ClickText(Window w, TextEditor editor, int offset, RawInputModifiers keys = RawInputModifiers.None)
 {

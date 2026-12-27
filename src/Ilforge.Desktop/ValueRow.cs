@@ -34,6 +34,11 @@ sealed record FrameRow(DotNetFrame Frame, bool HasCode)
     public string Module => Frame.Module;
 }
 
+sealed record FileRow(string Path)
+{
+    public string Name => System.IO.Path.GetFileName(Path);
+}
+
 sealed record ThreadRow(DotNetThread Thread)
 {
     public string Mark => Thread.Current ? "▶" : "";

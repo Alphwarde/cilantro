@@ -26,6 +26,19 @@ public sealed partial class Module
         return Scan(ins => LocalToken(ins.Operand) is uint t && wanted.Contains(t));
     }
 
+    public IReadOnlyList<Reference> FindNumbers(string number)
+    {
+        number = number.Trim().Replace("_", "");
+        long? whole = null;
+        try { whole = ParseInteger(number, 64); } catch (ArgumentException) { }
+        double? real = double.TryParse(number, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : null;
+        if (whole is null && real is null) return [];
+        // 0xFFFFFFFF is how -1 looks as an int
+        long? small = whole is > int.MaxValue and <= uint.MaxValue && number.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? (int)(uint)whole.Value : null;
+        return Scan(ins => ins.IsLdcI4() ? ins.GetLdcI4Value() is var i && (i == whole || i == small)
+            : ins.Operand switch { long l => l == whole, double x => x == real, float x => real is { } r && x == (float)r, _ => false });
+    }
+
     List<Reference> Scan(Func<Instruction, bool> match)
     {
         lock (gate)

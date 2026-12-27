@@ -23,20 +23,30 @@ public sealed partial class Module
             var body = method.Body ?? throw new ArgumentException("This method has no IL to patch.");
             if (index < 0 || index >= body.Instructions.Count)
                 throw new ArgumentException($"No instruction {index}. The method has {body.Instructions.Count}.");
-            if (!OpCodesByName.TryGetValue(opCode.Trim(), out var op))
-                throw new ArgumentException($"Unknown opcode '{opCode}'.");
+            var op = FindOpCode(opCode);
 
             body.UpdateInstructionOffsets(); // labels are offsets
             var ins = body.Instructions[index];
             var value = ParseOperand(method, body, op, operand.Trim(), ins.Operand);
 
-            // Nothing below can fail. Keep the object: branches point at it by reference.
-            ins.OpCode = op;
-            ins.Operand = value;
-            FixShortBranches(body);
-            DropDecompiler();
+            // The label was looked up in the old body, so find the same place in the copy
+            var changed = Copy(body);
+            Instruction In(Instruction i) => changed.Instructions[body.Instructions.IndexOf(i)];
+            changed.Instructions[index].OpCode = op;
+            changed.Instructions[index].Operand = value switch
+            {
+                Instruction t => In(t),
+                IList<Instruction> list => list.Select(In).ToArray(),
+                Local l => changed.Variables[l.Index],
+                _ => value,
+            };
+            FixShortBranches(changed);
+            Change($"Patch {method.Name}", Set(() => method.Body, b => method.Body = b, changed));
         }
     }
+
+    static OpCode FindOpCode(string name) =>
+        OpCodesByName.TryGetValue(name.Trim(), out var op) ? op : throw new ArgumentException($"Unknown opcode '{name}'.");
 
     object? ParseOperand(MethodDef method, CilBody body, OpCode op, string text, object? current)
     {
@@ -80,8 +90,14 @@ public sealed partial class Module
             case OperandType.InlineMethod or OperandType.InlineField or OperandType.InlineType
                 or OperandType.InlineTok or OperandType.InlineSig:
                 if (!TryToken(text, out var token))
-                    throw new ArgumentException($"{op.Name} needs a token like 0x06000003.");
-                object? target = Resolve(token);
+                {
+                    var types = new TypeText(this, method);
+                    object named = text.Contains("::") ? types.Member(text)
+                        : op.OperandType is OperandType.InlineType or OperandType.InlineTok ? types.Read(text).ToTypeDefOrRef()
+                        : throw new ArgumentException($"{op.Name} needs a token like 0x06000003, or a name like System.Console::WriteLine(string).");
+                    return Fits(op, named) ? named : throw new ArgumentException($"{text} is not something {op.Name} can use.");
+                }
+                object? target = Resolve(token, method);
                 if (target is StandAloneSig sig) target = sig.MethodSig;
                 return Fits(op, target) ? target : throw new ArgumentException($"0x{token:X8} is not something {op.Name} can use.");
             default:

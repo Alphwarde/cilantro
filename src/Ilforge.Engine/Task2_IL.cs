@@ -16,15 +16,18 @@ public sealed partial class Module
             if (body is null) return [];
             body.UpdateInstructionOffsets(); // offsets go stale after a patch
             return body.Instructions.Select((ins, i) =>
-                new ILLine(i, ins.Offset, ins.OpCode.Name, Format(ins.Operand), LocalToken(ins.Operand))).ToList();
+                new ILLine(i, ins.Offset, ins.OpCode.Name, Format(ins.Operand), LocalToken(ins.Operand),
+                    ins.Operand is ITypeDefOrRef or MemberRef or MethodSpec && LocalToken(ins.Operand) is null)).ToList();
         }
     }
 
     // Anything ReplaceBody added after loading. dnlib only resolves tokens that were in the file.
-    readonly Dictionary<uint, IMDTokenProvider> added = [];
+    Dictionary<uint, IMDTokenProvider> added = [];
 
-    IMDTokenProvider? Resolve(uint token) =>
-        module.ResolveToken(token) as IMDTokenProvider ?? added.GetValueOrDefault(token);
+    /// <param name="user">The method that uses it, which decides what T means in it.</param>
+    IMDTokenProvider? Resolve(uint token, MethodDef? user = null) =>
+        (module.ResolveToken(token, GenericParamContext.Create(user)) as IMDTokenProvider ?? added.GetValueOrDefault(token)) is { } found
+        && (found is not IMemberDef member || member.Module is not null) ? found : null; // deleted ones have no module
 
     static string Format(object? operand) => operand switch
     {

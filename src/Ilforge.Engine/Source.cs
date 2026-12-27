@@ -15,9 +15,10 @@ public sealed partial class Module
             var decompiler = Decompiler();
             var tree = decompiler.Decompile(Handle(token));
             var text = new StringWriter();
-            var format = Settings.CSharpFormattingOptions;
+            var format = settings.CSharpFormattingOptions;
+            var links = new LinkWriter(this, text, TokenWriter.CreateWriterThatSetsLocationsInAST(text, format.IndentationString));
             // The writer notes where each piece of code ends up, which the points below need
-            tree.AcceptVisitor(new CSharpOutputVisitor(TokenWriter.CreateWriterThatSetsLocationsInAST(text, format.IndentationString), format));
+            tree.AcceptVisitor(new CSharpOutputVisitor(links, format));
             var points = new List<CodePoint>();
             foreach (var (function, found) in decompiler.CreateSequencePoints(tree))
             {
@@ -25,7 +26,7 @@ public sealed partial class Module
                 var from = (uint)System.Reflection.Metadata.Ecma335.MetadataTokens.GetToken(method.MetadataToken);
                 points.AddRange(found.Where(p => !p.IsHidden).Select(p => new CodePoint(from, RealStart(from, p.Offset, p.EndOffset), p.EndOffset, p.StartLine, p.StartColumn, p.EndLine)));
             }
-            return new(text.ToString(), points);
+            return new(text.ToString(), points, links.Links);
         }
     }
 

@@ -10,20 +10,30 @@ public sealed class Engine : IEngine{
 }
 
 public sealed partial class Module: IModule{
-  readonly ModuleDefMD module;
+  ModuleDefMD module; // replaced when bytes are edited
   readonly string originalPath;      // where to look for dependencies
   readonly object gate = new();      // the web server calls in from several threads
   public Module(string path){
     originalPath = Path.GetFullPath(path);
     original = File.ReadAllBytes(path);
-    module = ModuleDefMD.Load(original);
+    module = Load(original);
+  }
+
+  /// <summary>Lets dnlib look into the assemblies this one refers to. Nothing in them is run.</summary>
+  ModuleDefMD Load(byte[] bytes){
+    var context = new ModuleContext(new Neighbors(this));
+    var loaded = ModuleDefMD.Load(bytes, context);
+    context.Resolver = new Resolver(context.AssemblyResolver) { ProjectWinMDRefs = false };
+    // Stand-ins that a file with removed members was written with, see SaveKeepingTokens
+    foreach (var t in loaded.Types.Where(t => t.Namespace == "dummy" || t.Namespace == "dummy_ptr").Where(t => Guid.TryParse(t.Name.String.Trim('{','}'), out _)).ToList()) loaded.Types.Remove(t);
+    return loaded;
   }
 
 public ModuleInfo Info => new(module.Name,module.RuntimeVersion,module.Machine.ToString(),module.EntryPoint?.MDToken.Raw);
 MethodDef Method(uint token) => Resolve(token) as MethodDef
 ?? throw new ArgumentException($"No method 0x{token:X8}");
 
-public void Save(Stream output){ lock(gate) module.Write(output, new ModuleWriterOptions(module){ Logger = new WriteLogger() }); }
+public void Save(Stream output){ lock(gate) { if (done.Count == baked) output.Write(original); else Write(output); } }
 
 public IReadOnlyList<TypeNode>
 GetTypes(){ lock(gate) return module.Types.Select(ToNode).ToList(); }

@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Ilforge.Engine/Ilforge.Engine.csproj" />
     <ProjectReference Include="../../samples/CrackMe/CrackMe.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../samples/Shapes/Shapes.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../../samples/WithLibrary/App/App.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>

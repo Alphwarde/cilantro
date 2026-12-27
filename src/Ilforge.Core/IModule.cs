@@ -7,7 +7,7 @@ namespace Ilforge.Core;
 /// Throw NotImplementedException for anything unfinished; the UI shows its message.
 /// Throw ArgumentException for bad input (unknown token, bad operand).
 /// </summary>
-public interface IModule
+public partial interface IModule
 {
     ModuleInfo Info { get; }
 
@@ -81,7 +81,8 @@ public record TypeNode(uint Token, string Namespace, string Name, string Kind,
 public record MemberNode(uint Token, string Name, string Kind, string Display);
 
 /// <param name="OperandToken">Set when the operand is a type, field or method defined in this module.</param>
-public record ILLine(int Index, uint Offset, string OpCode, string Operand, uint? OperandToken);
+/// <param name="IsOutside">The operand is a type or member of another assembly. Locate finds it.</param>
+public record ILLine(int Index, uint Offset, string OpCode, string Operand, uint? OperandToken, bool IsOutside = false);
 
 /// <summary>A place in the code: instruction number Index of method MethodToken.</summary>
 public record Reference(uint MethodToken, string Method, int Index, string Text);
@@ -97,7 +98,16 @@ public record ResourceContent(byte[] Data, string? Text);
 /// <param name="Length">0 when there is nothing to point at.</param>
 public record FileBytes(byte[] Data, int Start, int Length);
 
-public record SourceCode(string Text, IReadOnlyList<CodePoint> Points);
+/// <param name="Links">In order. Null when unknown.</param>
+public record SourceCode(string Text, IReadOnlyList<CodePoint> Points, IReadOnlyList<CodeLink>? Links = null);
+
+/// <summary>A name in the C# and what it stands for.</summary>
+/// <param name="File">Where the member is, or null for this module.</param>
+/// <param name="Token">0 for something without one, like a local variable.</param>
+/// <param name="Kind">type, constructor, method, field, property, event or local</param>
+/// <param name="Tip">Its declaration, to show next to it.</param>
+/// <param name="Id">The same for every mention of the same thing.</param>
+public record CodeLink(int Start, int Length, string? File, uint Token, string Kind, string Tip, int Id);
 
 /// <summary>A piece of C# where a program can be stopped, and the instructions it stands for.</summary>
 /// <param name="End">The first IL offset after it.</param>

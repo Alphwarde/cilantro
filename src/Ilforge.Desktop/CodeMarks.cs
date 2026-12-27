@@ -11,6 +11,8 @@ namespace Ilforge.Desktop;
 sealed class Marks
 {
     public HashSet<int> Breakpoints { get; } = [];
+    /// <summary>Those that are switched off.</summary>
+    public HashSet<int> Off { get; } = [];
     public int Current { get; set; }
     /// <summary>The program is in a method called from here, not at this line itself.</summary>
     public bool IsCaller { get; set; }
@@ -31,7 +33,7 @@ sealed class MarkMargin(Marks marks, Action<int> clicked) : AbstractMargin
         {
             int number = line.FirstDocumentLine.LineNumber;
             var center = new Point(9, line.GetTextLineVisualYPosition(line.TextLines[0], VisualYPosition.TextMiddle) - view.VerticalOffset);
-            if (marks.Breakpoints.Contains(number)) context.DrawEllipse(Brush("Breakpoint"), null, center, 6, 6);
+            if (marks.Breakpoints.Contains(number)) context.DrawEllipse(marks.Off.Contains(number) ? null : Brush("Breakpoint"), new Pen(Brush("Breakpoint"), 1.5), center, 5.25, 5.25);
             if (marks.Current != number) continue;
             var arrow = new StreamGeometry();
             using (var g = arrow.Open())

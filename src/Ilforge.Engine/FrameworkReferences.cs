@@ -15,8 +15,9 @@ public sealed partial class Module
         readonly ModuleDefMD module;
         readonly Dictionary<string, List<AssemblyRef>> forwarders = []; // type name -> assemblies that forward it
         readonly HashSet<string> namespaces = [];
+        readonly CSharpCompilation probe;
 
-        public FrameworkReferences(ModuleDefMD module, CSharpDecompiler decompiler, UniversalAssemblyResolver resolver)
+        public FrameworkReferences(ModuleDefMD module, UniversalAssemblyResolver resolver)
         {
             this.module = module;
             var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -38,7 +39,7 @@ public sealed partial class Module
                     if (module.GetAssemblyRef("mscorlib") is { } m
                         && resolver.FindAssemblyFile(AssemblyNameReference.Parse(m.FullName.Replace("mscorlib", extra))) is { } file) Add(file);
 
-            var probe = CSharpCompilation.Create("probe", references: Metadata);
+            probe = CSharpCompilation.Create("probe", references: Metadata);
             if (probe.GetSpecialType(SpecialType.System_Object).TypeKind == TypeKind.Error)
                 throw new CompileException("Can't find the .NET framework this file was built for, so there is nothing to compile against. Edit the IL instead.");
 
@@ -71,6 +72,28 @@ public sealed partial class Module
                         if (seen.Add(r)) queue.Enqueue(r);
                 }
             }
+        }
+
+        /// <summary>A type by its C# name, with the number of type parameters after a backquote.</summary>
+        public ITypeDefOrRef? Find(string name)
+        {
+            // Nested types are written with a dot too, so try every place where the namespace could end
+            var parts = name.Split('.');
+            for (int n = parts.Length - 1; n >= 0; n--)
+            {
+                var full = string.Join('.', parts[..(n + 1)]) + string.Concat(parts[(n + 1)..].Select(p => "+" + p));
+                if (probe.GetTypeByMetadataName(full) is not { } symbol && (symbol = probe.GetTypesByMetadataName(full).FirstOrDefault()!) is null) continue;
+                var chain = new Stack<INamedTypeSymbol>();
+                for (var t = symbol; t is not null; t = t.ContainingType) chain.Push(t);
+                var outer = chain.Pop();
+                var space = outer.ContainingNamespace is { IsGlobalNamespace: false } s ? s.ToDisplayString() : "";
+                var a = outer.ContainingAssembly.Identity;
+                var from = new AssemblyRefUser(a.Name, a.Version, new PublicKeyToken(a.PublicKeyToken.ToArray()), a.CultureName);
+                ITypeDefOrRef found = new TypeRefUser(module, space, outer.MetadataName, ScopeFor(space.Length > 0 ? $"{space}.{outer.MetadataName}" : outer.MetadataName, from));
+                foreach (var t in chain) found = new TypeRefUser(module, "", t.MetadataName, (TypeRef)found);
+                return found;
+            }
+            return null;
         }
 
         public bool HasNamespace(string name) => namespaces.Contains(name);

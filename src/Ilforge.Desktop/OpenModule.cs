@@ -21,13 +21,13 @@ sealed class TreeItem(OpenModule module, string key, string kind, string text, i
     public string Icon => kind switch
     {
         "module" => "▣", "namespace" => "{}", "class" => "C", "struct" => "S", "interface" => "I", "enum" => "E",
-        "delegate" => "D", "method" => "M", "field" => "F", "property" => "P", "event" => "V", "folder" => "▤", "resource" => "R", _ => "?",
+        "delegate" => "D", "method" => "M", "field" => "F", "property" => "P", "event" => "V", "folder" => "▤", "resource" => "R", "assembly" => "▢", "table" => "≡", _ => "?",
     };
     public bool IsModule => kind == "module";
     public bool IsType => kind is "class" or "struct" or "interface" or "enum" or "delegate";
     public bool IsMethod => kind == "method";
     public bool IsField => kind == "field";
-    public bool IsOther => kind is "property" or "event" or "resource";
+    public bool IsOther => kind is "property" or "event" or "resource" or "assembly" or "table";
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -45,7 +45,13 @@ sealed class TreeItem(OpenModule module, string key, string kind, string text, i
 sealed record Entry(uint Token, string Name, string FullName, string Kind, string Display, bool IsType)
 {
     /// <summary>Has a token, and code that can mention it.</summary>
-    public bool IsCode => Kind is not ("module" or "resource");
+    public bool IsCode => Kind is not ("module" or "resource" or "assembly" or "table");
+}
+
+/// <summary>What the tree is made of. Reading it can take a moment, so that happens in the background.</summary>
+sealed record Contents(ModuleInfo Info, IReadOnlyList<TypeNode> Types, IReadOnlyList<ResourceNode> Resources, IReadOnlyList<AssemblyNode> Assemblies, IReadOnlyList<StructureNode> Structure)
+{
+    public static Contents Read(IModule m) => new(m.Info, m.GetTypes(), m.GetResources(), m.GetAssemblies(), m.GetStructure());
 }
 
 /// <summary>An opened file with its tree and lookup tables.</summary>
@@ -55,19 +61,19 @@ sealed class OpenModule
 
     public string Path { get; }
     public IModule Engine { get; }
-    public ModuleInfo Info { get; }
+    public ModuleInfo Info => contents.Info;
     public bool Patched { get; private set; }
     public TreeItem Root { get; private set; } = null!;
     public Dictionary<uint, Entry> Entries { get; private set; } = null!;
     public Dictionary<string, uint?> Unique { get; private set; } = null!; // null when several share the name
+    public IReadOnlyList<AssemblyNode> Assemblies => contents.Assemblies;
     Dictionary<uint, TreeItem> items = null!;
-    readonly IReadOnlyList<ResourceNode> resources;
+    Contents contents;
 
     public OpenModule(string path, IModule engine)
     {
-        (Path, Engine, Info) = (path, engine, engine.Info);
-        resources = engine.GetResources();
-        Build(engine.GetTypes(), []);
+        (Path, Engine, contents) = (path, engine, Contents.Read(engine));
+        Build([]);
         Root.SetExpanded(true);
     }
 
@@ -76,16 +82,17 @@ sealed class OpenModule
     public void SetPatched(bool value) { Patched = value; Root.SetText(Title); }
     string Title => Info.Name + (Patched ? " *" : "");
 
-    /// <summary>Compiling a lambda or async method adds types, so read the tree again.</summary>
-    public void Rebuild(IReadOnlyList<TypeNode> types)
+    /// <summary>After a change. Even compiling a lambda or async method adds types.</summary>
+    public void Rebuild(Contents now)
     {
         var open = new HashSet<string>();
         void Collect(TreeItem i) { if (i.IsExpanded) open.Add(i.Key); i.Children.ForEach(Collect); }
         Collect(Root);
-        Build(types, open);
+        contents = now;
+        Build(open);
     }
 
-    void Build(IReadOnlyList<TypeNode> types, HashSet<string> open)
+    void Build(HashSet<string> open)
     {
         Entries = [];
         Unique = [];
@@ -93,12 +100,14 @@ sealed class OpenModule
         Root = new TreeItem(this, "module", "module", Title, 0, ModuleToken);
         items[ModuleToken] = Root;
         Entries[ModuleToken] = new(ModuleToken, Info.Name, Info.Name, "module", Info.Name, false);
-        foreach (var group in types.GroupBy(t => t.Namespace).OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
+        foreach (var group in contents.Types.GroupBy(t => t.Namespace).OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
         {
             var ns = Root.Add(new TreeItem(this, "ns:" + group.Key, "namespace", group.Key.Length > 0 ? group.Key : "-", 1, null));
             foreach (var t in group) AddType(ns, t, group.Key.Length > 0 ? $"{group.Key}.{t.Name}" : t.Name);
         }
-        if (resources.Count > 0)
+        AddFolder("references", "References", contents.Assemblies.Select(a => (a.Token, a.Name, "assembly")));
+        AddFolder("structure", "File structure", contents.Structure.Select(s => (s.Id, s.Name, "table")));
+        if (contents.Resources is { Count: > 0 } resources)
         {
             var folder = Root.Add(new TreeItem(this, "resources", "folder", "Resources", 1, null));
             foreach (var r in resources)
@@ -116,6 +125,17 @@ sealed class OpenModule
         var item = Index(parent, new Entry(t.Token, t.Name, fullName, t.Kind, t.Name, true));
         foreach (var n in t.Nested) AddType(item, n, $"{fullName}.{n.Name}");
         foreach (var m in t.Members) Index(item, new Entry(m.Token, m.Name, $"{fullName}.{m.Name}", m.Kind, m.Display, false));
+    }
+
+    void AddFolder(string key, string text, IEnumerable<(uint Token, string Name, string Kind)> inside)
+    {
+        TreeItem? folder = null;
+        foreach (var (token, name, kind) in inside)
+        {
+            folder ??= Root.Add(new TreeItem(this, key, "folder", text, 1, null));
+            Entries[token] = new(token, name, name, kind, name, false);
+            items[token] = folder.Add(new TreeItem(this, $"{token:X8}", kind, name, 2, token));
+        }
     }
 
     // Not in Unique: C# doesn't mention resources by these names

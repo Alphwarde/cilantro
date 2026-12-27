@@ -29,7 +29,7 @@ public sealed partial class DotNetSession : IDisposable
     readonly Func<string, byte[]?> contents;
 
     readonly List<DebugCopy> copies = [];
-    readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> modules = new(); // netcoredbg's id -> name
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> modules = new(); // netcoredbg's id -> file
     readonly Action<string> say;
     string? thread; // chosen by the user, until the program moves
 
@@ -126,7 +126,7 @@ public sealed partial class DotNetSession : IDisposable
         runFolder = MakeRunFolder();
         var target = selfContained ? Shell.Quote(Path.Combine(runFolder, app)) : "dotnet " + Shell.Quote(Path.Combine(runFolder, app + ".dll"));
         client = new(debugger, ["--interpreter=mi", "--", "/bin/sh", "-c", $"{(StartFolder is null ? "" : $"cd {Shell.Quote(StartFolder)} && ")}exec {target} {Redirections ?? TargetTerminal.Redirections()} {Arguments}"]);
-        client.News += r => { if (r.Class == "library-loaded") modules[r.Values.Get("id")] = Path.GetFileNameWithoutExtension(r.Values.Get("target-name")); };
+        client.News += r => { if (r.Class == "library-loaded") modules[r.Values.Get("id")] = r.Values.Get("target-name"); };
         lock (points)
         {
             foreach (var b in breakpoints) Insert(b);
@@ -288,6 +288,13 @@ public sealed partial class DotNetSession : IDisposable
         if (Catches.Add(exception) && alive) client!.Send("-break-exception-insert throw " + exception);
     }
 
+    /// <summary>The breakpoint a stop was at, from the stop's bkptno.</summary>
+    public int? NumberOf(string id) { lock (points) return ids.Where(i => i.Value == id).Select(i => (int?)i.Key).FirstOrDefault(); }
+
+    /// <summary>Every .NET file the program has loaded so far. Our own copies are given as the files they were made from.</summary>
+    public IReadOnlyList<string> Loaded() =>
+        [.. modules.Values.Where(f => f != "").Select(f => Path.GetDirectoryName(f) == runFolder ? Path.Combine(folder, Path.GetFileName(f)) : f).Distinct().OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)];
+
     [GeneratedRegex(@"^(\*|[\w.+`]+)$")] private static partial Regex ExceptionName();
 
     public bool Delete(int number)
@@ -320,7 +327,7 @@ public sealed partial class DotNetSession : IDisposable
     public void SelectThread(string id) => thread = Threads().Any(t => t.Id == id) ? id : throw new DebuggerException($"There is no thread {id}.");
 
     DotNetFrame ToFrame(MiValue f) => new(f.Int("level"), f.Get("func"), f.Get("fullname") is { Length: > 0 } n ? n : f.Get("file"), f.Int("line"),
-        (uint)f["clr-addr"].Address("method-token"), f["clr-addr"].Int("il-offset"), modules.GetValueOrDefault(f["clr-addr"].Get("module-id"), ""));
+        (uint)f["clr-addr"].Address("method-token"), f["clr-addr"].Int("il-offset"), Path.GetFileNameWithoutExtension(modules.GetValueOrDefault(f["clr-addr"].Get("module-id"), "")));
 
     public IReadOnlyList<Variable> Locals(int frame = 0)
     {

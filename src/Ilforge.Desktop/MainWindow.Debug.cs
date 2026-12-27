@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Ilforge.Core;
 using Ilforge.Debug;
 
@@ -63,7 +64,12 @@ public sealed partial class MainWindow
         Threads.Tapped += (_, e) => { if (ItemAt<ThreadRow>(e.Source) is { } t) Run(() => ShowThread(t.Thread.Id)); };
         Threads.KeyDown += (_, e) => { if (e.Key == Key.Enter && Threads.SelectedItem is ThreadRow t) { e.Handled = true; Run(() => ShowThread(t.Thread.Id)); } };
 
-        BreakpointList.Tapped += (_, e) => { if (ItemAt<Breakpoint>(e.Source) is { } b) Run(() => ShowCode(b.Module, b.Method, b.Start)); };
+        BreakpointList.AddHandler(Button.ClickEvent, (_, e) => { if (e.Source is CheckBox { DataContext: Breakpoint b }) Run(() => Switch(b)); });
+        LoadedFiles.DoubleTapped += (_, e) =>
+        {
+            if (ItemAt<FileRow>(e.Source) is { } f) Run(async () => await Go(new(await AddFile(f.Path), OpenModule.ModuleToken)));
+        };
+        BreakpointList.Tapped += (_, e) => { if (e.Source is Avalonia.Visual v && v.FindAncestorOfType<CheckBox>(true) is null && ItemAt<Breakpoint>(e.Source) is { } b) Run(() => ShowCode(b.Module, b.Method, b.Start)); };
         BreakpointList.KeyDown += (_, e) => { if (e.Key == Key.Delete && BreakpointList.SelectedItem is Breakpoint b) { e.Handled = true; Run(() => debugger.Remove(b)); } };
         Breakpoint? asked = null;
         BreakpointList.AddHandler(ContextRequestedEvent, (_, e) => asked = ItemAt<Breakpoint>(e.Source) ?? BreakpointList.SelectedItem as Breakpoint, RoutingStrategies.Tunnel);
@@ -73,7 +79,7 @@ public sealed partial class MainWindow
             item.Click += (_, _) => Run(() => asked is { } b ? action(b) : Task.CompletedTask);
             return item;
         }
-        BreakpointList.ContextMenu = new ContextMenu { ItemsSource = new[] { Menu("Condition...", EditCondition), Menu("Remove", debugger.Remove) } };
+        BreakpointList.ContextMenu = new ContextMenu { ItemsSource = new[] { Menu("Settings...", EditBreakpoint), Menu("Switch on or off", Switch), Menu("Remove", debugger.Remove) } };
 
         InputBox.KeyDown += (_, e) =>
         {
@@ -188,7 +194,7 @@ public sealed partial class MainWindow
     {
         frame = null;
         filling = true;
-        Stack.ItemsSource = Threads.ItemsSource = null;
+        Stack.ItemsSource = Threads.ItemsSource = LoadedFiles.ItemsSource = null;
         filling = false;
         values.Clear();
         ShowMarks();
@@ -222,13 +228,14 @@ public sealed partial class MainWindow
     /// <param name="id">Null for the thread that stopped.</param>
     async Task ShowThread(string? id)
     {
-        var (frames, threads) = await debugger.Ask(s =>
+        var (frames, threads, files) = await debugger.Ask(s =>
         {
             if (id is not null) s.SelectThread(id);
-            return (s.Frames(200).Select(f => new FrameRow(f, s.CopyOf(f) is not null && f.Line > 0)).ToList(), s.Threads().Select(t => new ThreadRow(t)).ToList());
+            return (s.Frames(200).Select(f => new FrameRow(f, s.CopyOf(f) is not null && f.Line > 0)).ToList(), s.Threads().Select(t => new ThreadRow(t)).ToList(), s.Loaded().Select(f => new FileRow(f)).ToList());
         });
         filling = true;
         Threads.ItemsSource = threads;
+        LoadedFiles.ItemsSource = files;
         Stack.ItemsSource = frames;
         // Exceptions and pauses are often deep inside .NET. Show the program's own code that led there
         var shown = frames.FirstOrDefault(f => f.HasCode) ?? frames.FirstOrDefault();
@@ -244,7 +251,7 @@ public sealed partial class MainWindow
         {
             var path = await debugger.Ask(s => s.CopyOf(f.Frame) is { } copy ? debugger.FileOf(copy) : null);
             if (frame != f || path is null) return;
-            if (modules.All(m => m.Path != path)) await AddFile(path); // a library that wasn't open yet
+            await AddFile(path); // which may be a library that wasn't open yet
             if (frame != f || modules.FirstOrDefault(m => m.Path == path) is not { } module) return;
             await ShowCode(module, f.Frame.Token, f.Frame.ILOffset);
         }
@@ -265,7 +272,11 @@ public sealed partial class MainWindow
         {
             if (IL.IsVisible && RowAt(offset) is { } row) SelectIL(row);
         }
-        else if (Code.IsVisible && LineOf(module, method, offset) is > 0 and var line) ScrollTo(line);
+        else if (Code.IsVisible && LineOf(module, method, offset) is > 0 and var line)
+        {
+            Code.TextArea.Caret.Position = new(line, Code.Document.GetLineByNumber(line) is var l ? Code.Document.GetText(l).TakeWhile(char.IsWhiteSpace).Count() + 1 : 1);
+            ScrollTo(line);
+        }
     }
 
     void ScrollTo(int line) => Dispatcher.UIThread.Post(() =>
@@ -299,15 +310,18 @@ public sealed partial class MainWindow
         var stopped = at is null ? null : modules.FirstOrDefault(m => Path.GetFileNameWithoutExtension(m.Path) == at.Module && Path.GetDirectoryName(m.Path) == Path.GetDirectoryName(started?.Path));
         marks.Breakpoints.Clear();
         marks.Breakpoints.UnionWith(debugger.Breakpoints.Select(b => LineOf(b.Module, b.Method, b.Start)));
+        marks.Off.Clear();
+        marks.Off.UnionWith(debugger.Breakpoints.Where(b => !b.IsEnabled).Select(b => LineOf(b.Module, b.Method, b.Start)));
+        marks.Off.ExceptWith(debugger.Breakpoints.Where(b => b.IsEnabled).Select(b => LineOf(b.Module, b.Method, b.Start)));
         marks.Current = stopped is null ? 0 : LineOf(stopped, at!.Token, at.ILOffset);
         marks.IsCaller = at is { Level: > 0 };
         Code.TextArea.TextView.Redraw();
         foreach (var margin in Code.TextArea.LeftMargins) margin.InvalidateVisual();
 
         if (IL.ItemsSource is not List<ILRow> list || tab.Current is not { } place) return;
-        var dots = debugger.Breakpoints.Where(b => b.Module == place.Module && b.Method == place.Token).Select(b => RowAt(b.Start)).ToHashSet();
+        var dots = debugger.Breakpoints.Where(b => b.Module == place.Module && b.Method == place.Token).GroupBy(b => RowAt(b.Start)).Where(g => g.Key is not null).ToDictionary(g => g.Key!, g => g.Any(b => b.IsEnabled) ? "●" : "○");
         var current = stopped == place.Module && at!.Token == place.Token ? RowAt(at.ILOffset) : null;
-        foreach (var row in list) row.Mark(dots.Contains(row) ? "●" : "", row == current ? marks.IsCaller ? "▷" : "▶" : "");
+        foreach (var row in list) row.Mark(dots.GetValueOrDefault(row, ""), row == current ? marks.IsCaller ? "▷" : "▶" : "");
     }
 
     // ---------- breakpoints ----------
@@ -317,15 +331,10 @@ public sealed partial class MainWindow
 
     internal async Task ToggleBreakpoint(int line)
     {
-        if (source is not { } s) return;
+        if (source is null) return;
         var here = debugger.Breakpoints.Where(b => LineOf(b.Module, b.Method, b.Start) == line).ToList();
         foreach (var b in here) await debugger.Remove(b);
-        if (here.Count > 0) return;
-        // The code that starts on this line, or that goes on over it
-        var point = s.Code.Points.Where(p => p.Line == line).OrderBy(p => p.Column).ThenBy(p => p.Start).FirstOrDefault()
-            ?? s.Code.Points.Where(p => p.Line < line && p.EndLine >= line).MaxBy(p => p.Line)
-            ?? throw new DebuggerException("There is no code to stop at on this line.");
-        await Add(s.Module, point.Method, point.Start, point.End, Code.Document.GetText(Code.Document.GetLineByNumber(point.Line)).Trim());
+        if (here.Count == 0) await debugger.Add(await PlaceAt(line));
     }
 
     async Task ToggleBreakpoint(ILRow row)
@@ -334,23 +343,66 @@ public sealed partial class MainWindow
         var here = debugger.Breakpoints.Where(b => b.Module == place.Module && b.Method == place.Token && RowAt(b.Start) == row).ToList();
         foreach (var b in here) await debugger.Remove(b);
         if (here.Count > 0) return;
+        var made = await PlaceAt(row);
+        if (!debugger.Breakpoints.Any(b => b.Module == made.Module && b.Method == made.Method && b.Start == made.Start)) await debugger.Add(made);
+    }
+
+    /// <summary>Where the program can stop on a line of C#.</summary>
+    Task<Breakpoint> PlaceAt(int line)
+    {
+        // The code that starts on this line, or that goes on over it
+        if (source is not { } s || (s.Code.Points.Where(p => p.Line == line).OrderBy(p => p.Column).ThenBy(p => p.Start).FirstOrDefault()
+            ?? s.Code.Points.Where(p => p.Line < line && p.EndLine >= line).MaxBy(p => p.Line)) is not { } point)
+            throw new DebuggerException("There is no code to stop at on this line.");
+        return Make(s.Module, point, Code.Document.GetText(Code.Document.GetLineByNumber(point.Line)).Trim());
+    }
+
+    async Task<Breakpoint> PlaceAt(ILRow row)
+    {
+        var place = tab.Current!;
         // Programs stop between lines of C#, so use the start of the one this instruction is in
         int offset = (int)row.Line.Offset;
         var code = await Task.Run(() => place.Module.Engine.GetSource(place.Module.Engine.GetOwner(place.Token)));
         var own = code.Points.Where(p => p.Method == place.Token).OrderBy(p => p.Start).ToList();
         var point = own.LastOrDefault(p => p.Start <= offset) ?? own.FirstOrDefault() ?? throw new DebuggerException("There is no code to stop at here.");
-        if (debugger.Breakpoints.Any(b => b.Module == place.Module && b.Method == place.Token && b.Start == point.Start)) return;
-        await Add(place.Module, point.Method, point.Start, point.End, code.Text.Split('\n')[point.Line - 1].Trim());
+        return await Make(place.Module, point, code.Text.Split('\n')[point.Line - 1].Trim());
     }
 
-    async Task Add(OpenModule module, uint method, int start, int end, string text)
+    static async Task<Breakpoint> Make(OpenModule module, CodePoint point, string text)
     {
-        var owner = await Task.Run(() => module.Engine.GetOwner(method));
-        await debugger.Add(new(module, method, start, end, module.Entries.GetValueOrDefault(owner)?.FullName ?? $"0x{method:X8}", text));
+        var owner = await Task.Run(() => module.Engine.GetOwner(point.Method));
+        return new(module, point.Method, point.Start, point.End, module.Entries.GetValueOrDefault(owner)?.FullName ?? $"0x{point.Method:X8}", text);
     }
 
-    async Task EditCondition(Breakpoint b) =>
-        await Dialogs.EditText(this, "Condition", "Only stop when this is true, like i == 3. Leave empty to always stop.", b.Condition ?? "", text => debugger.SetCondition(b, text));
+    internal async Task RunToCursor()
+    {
+        if (debugger.State != RunState.Paused) return;
+        if (Code.IsVisible) await debugger.RunTo(await PlaceAt(Code.TextArea.Caret.Line));
+        else if (IL.IsVisible && IL.SelectedItem is ILRow row) await debugger.RunTo(await PlaceAt(row));
+    }
+
+    async Task RemoveBreakpoints() { foreach (var b in debugger.Breakpoints.ToList()) await debugger.Remove(b); }
+
+    async Task EditBreakpoint(Breakpoint b) =>
+        await Dialogs.Properties(this, "Breakpoint",
+        [
+            new("Condition", "text", b.Condition ?? "", null, "Only stop when this is true, like i == 3"),
+            new("Stop from hit", "text", b.FromHit.ToString(), null, "3 goes on the first two times"),
+            new("Print instead of stopping", "text", b.Message ?? "", null, "Goes to the output. {name} is replaced with a value, as in i is {i}"),
+        ], changed =>
+        {
+            int from = b.FromHit;
+            if (changed.TryGetValue("Stop from hit", out var hit) && (!int.TryParse(hit, out from) || from < 1)) throw new ArgumentException("The hit is a number, from 1.");
+            return debugger.Change(b, () =>
+            {
+                static string? Text(string s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+                b.FromHit = from;
+                if (changed.TryGetValue("Condition", out var condition)) b.Condition = Text(condition);
+                if (changed.TryGetValue("Print instead of stopping", out var message)) b.Message = Text(message);
+            });
+        });
+
+    Task Switch(Breakpoint b) => debugger.Change(b, () => b.IsEnabled = !b.IsEnabled);
 
     // ---------- variables ----------
 

@@ -1,6 +1,7 @@
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using dnlib.DotNet;
+using dnlib.DotNet.MD;
 using dnlib.DotNet.Writer;
 using ICSharpCode.Decompiler;
 using ICSharpCode.Decompiler.CSharp;
@@ -10,7 +11,7 @@ namespace Ilforge.Engine;
 
 public sealed partial class Module
 {
-    static readonly DecompilerSettings Settings = new() { ThrowOnAssemblyResolveErrors = false };
+    DecompilerSettings settings = new() { ThrowOnAssemblyResolveErrors = false };
     CSharpDecompiler? decompiler; // rebuilt after each patch
     PEFile? decompiledFile;
     UniversalAssemblyResolver? resolver;
@@ -32,13 +33,10 @@ public sealed partial class Module
     CSharpDecompiler Decompiler()
     {
         if (decompiler is not null) return decompiler;
-        var ms = new MemoryStream();
-        SaveKeepingTokens(module, ms);
-        ms.Position = 0;
-        decompiledFile = new PEFile(module.Name, ms, PEStreamOptions.PrefetchEntireImage);
+        decompiledFile = new PEFile(module.Name, new MemoryStream(CurrentBytes()), PEStreamOptions.PrefetchEntireImage);
         resolver ??= new UniversalAssemblyResolver(originalPath, false, decompiledFile.DetectTargetFrameworkId());
         return decompiler = new CSharpDecompiler(decompiledFile, resolver,
-            Settings);
+            settings);
     }
 
     /// <summary>
@@ -58,7 +56,6 @@ public sealed partial class Module
     /// <summary>Call after every change to the module.</summary>
     void DropDecompiler()
     {
-        edited = true;
         patched = null;
         decompiler = null;
         decompiledFile?.Dispose();
@@ -69,10 +66,44 @@ public sealed partial class Module
     /// Without PreserveRids dnlib may renumber methods, and we would show the wrong one.
     /// The logger lets a method with broken IL through, so the others can still be read.
     /// </summary>
-    static void SaveKeepingTokens(ModuleDefMD module, Stream output)
+    static void SaveKeepingTokens(ModuleDefMD module, Stream output, EventHandler2<ModuleWriterEventArgs>? watch = null)
     {
-        var options = new ModuleWriterOptions(module) { Logger = DummyLogger.NoThrowInstance };
+        var options = WriterOptions(module, DummyLogger.NoThrowInstance);
         options.MetadataOptions.Flags |= MetadataFlags.PreserveRids;
+        if (watch is not null) options.WriterEvent += watch;
         module.Write(output, options);
+    }
+
+    static ModuleWriterOptions WriterOptions(ModuleDefMD module, ILogger logger)
+    {
+        var options = new ModuleWriterOptions(module) { Logger = logger };
+        if (IsPrecompiled(module))
+        {
+            // Files prepared with ReadyToRun also have machine code, which no longer fits and is left out.
+            // The runtime only takes the rest if the file says that there is just IL in it.
+            options.Cor20HeaderOptions.Flags = (options.Cor20HeaderOptions.Flags ?? module.Cor20HeaderFlags) & ~ComImageFlags.ILLibrary | ComImageFlags.ILOnly;
+            // On other systems than Windows the processor is written mixed with a number for the system:
+            // Linux, macOS, FreeBSD, NetBSD and SunOS. dnlib knows the mixed ones by name too, so compare with the plain ones
+            int[] processors = [0x014C, 0x8664, 0x01C4, 0xAA64, 0x6264, 0x5064];
+            int machine = (int)module.Machine;
+            if (!processors.Contains(machine) && new[] { 0x7B79, 0x4644, 0xADC4, 0x1993, 0x1992 }.Select(system => machine ^ system).FirstOrDefault(processors.Contains) is > 0 and var plain)
+                options.PEHeadersOptions.Machine = (dnlib.PE.Machine)plain;
+        }
+        return options;
+    }
+
+    static bool IsPrecompiled(ModuleDefMD module)
+    {
+        var header = module.Metadata.ImageCor20Header.ManagedNativeHeader;
+        return header.Size >= 4 && module.Metadata.PEImage.CreateReader(header.VirtualAddress, 4).ReadUInt32() == 0x00525452; // "RTR"
+    }
+
+    /// <summary>The file for others to use, with numbers as compact as they can be.</summary>
+    void Write(Stream output)
+    {
+        // Files that mix IL with other machine code, such as C++/CLI, have to keep it
+        if (!module.IsILOnly && !IsPrecompiled(module) && module.Metadata.ImageCor20Header is var h && (h.VTableFixups.Size > 0 || h.ManagedNativeHeader.Size > 0 || module.GetTypes().Any(t => t.Methods.Any(m => m.IsNative))))
+            module.NativeWrite(output, new NativeModuleWriterOptions(module, false) { Logger = new WriteLogger() });
+        else module.Write(output, WriterOptions(module, new WriteLogger()));
     }
 }

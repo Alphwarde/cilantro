@@ -5,6 +5,7 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using AvaloniaEdit;
+using Ilforge.Core;
 
 namespace Ilforge.Desktop;
 
@@ -13,7 +14,7 @@ static class Dialogs
     public static Task<bool> Confirm(Window owner, string question, string yes) =>
         Show(owner, "Cilantro", new TextBlock { Text = question, TextWrapping = TextWrapping.Wrap, MaxWidth = 420 }, yes, null, () => Task.FromResult(""));
 
-    public static Task<bool> EditInstruction(Window owner, string opCode, string operand, Func<string, string, Task> apply)
+    public static Task<bool> EditInstruction(Window owner, string title, string opCode, string operand, Func<string, string, Task> apply)
     {
         var op = new TextBox { Text = opCode };
         var value = new TextBox { Text = operand };
@@ -23,10 +24,10 @@ static class Dialogs
             Children =
             {
                 new TextBlock { Text = "Opcode" }, op, new TextBlock { Text = "Operand" }, value,
-                new TextBlock { Text = "\"text\", 42, IL_001A or a token such as 0x06000003. Leave empty for none.", Classes = { "dim" }, TextWrapping = TextWrapping.Wrap },
+                new TextBlock { Text = "\"text\", 42, IL_001A, a token such as 0x06000003, or a name such as System.Console::WriteLine(string). Leave empty for none.", Classes = { "dim" }, TextWrapping = TextWrapping.Wrap },
             },
         };
-        return Show(owner, "Edit instruction", panel, "Apply", op, async () =>
+        return Show(owner, title, panel, "Apply", op, async () =>
         {
             await apply(op.Text?.Trim() ?? "", value.Text?.Trim() ?? "");
             return "";
@@ -47,20 +48,58 @@ static class Dialogs
         var arguments = new TextBox { Text = last.Arguments };
         var atStart = new CheckBox { Content = "Stop at the first line", IsChecked = last.StopAtStart };
         var exceptions = new CheckBox { Content = "Stop when an exception is thrown, even a handled one", IsChecked = last.StopAtExceptions };
+        var names = new TextBox { Text = last.Exceptions, PlaceholderText = "All, or full names like System.FormatException" };
+        names[!InputElement.IsEnabledProperty] = exceptions[!CheckBox.IsCheckedProperty];
         var panel = new StackPanel
         {
             Spacing = 6, Width = 460,
             Children =
             {
                 new TextBlock { Text = $"This runs {name} for real, on this computer. If you don't trust it, do this in a virtual machine.", TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 0, 6) },
-                new TextBlock { Text = "Arguments, as you would type them in a terminal" }, arguments, atStart, exceptions,
+                new TextBlock { Text = "Arguments, as you would type them in a terminal" }, arguments, atStart, exceptions, names,
             },
         };
         return await Show(owner, "Debug", panel, "Run", arguments, () => Task.FromResult(""))
-            ? new(arguments.Text?.Trim() ?? "", atStart.IsChecked == true, exceptions.IsChecked == true) : null;
+            ? new(arguments.Text?.Trim() ?? "", atStart.IsChecked == true, exceptions.IsChecked == true, names.Text?.Trim() ?? "") : null;
     }
 
-    public static Task<bool> EditMethod(Window owner, string signature, string body, string note, Func<string, Task<IReadOnlyList<string>>> compile)
+    /// <summary>A form made from what can be set. The action gets only what was changed.</summary>
+    public static Task<bool> Properties(Window owner, string title, IReadOnlyList<Setting> settings, Func<Dictionary<string, string>, Task> apply)
+    {
+        var grid = new Grid { ColumnDefinitions = new("Auto,*"), ColumnSpacing = 12, RowSpacing = 6, Width = 520, Margin = new(0, 0, 12, 0) };
+        var read = new List<(Setting Setting, Func<string> Value)>();
+        InputElement? first = null;
+        foreach (var s in settings)
+        {
+            Control box;
+            if (s.Kind == "flag") { var c = new CheckBox { IsChecked = s.Value == "true" }; box = c; read.Add((s, () => c.IsChecked == true ? "true" : "false")); }
+            else if (s.Kind == "choice") { var c = new ComboBox { ItemsSource = s.Choices, SelectedItem = s.Value, HorizontalAlignment = HorizontalAlignment.Stretch }; box = c; read.Add((s, () => c.SelectedItem as string ?? s.Value)); }
+            else { var c = new TextBox { Text = s.Value }; box = c; first ??= c; read.Add((s, () => c.Text ?? "")); }
+            var label = new TextBlock { Text = s.Name, VerticalAlignment = VerticalAlignment.Center };
+            Avalonia.Automation.AutomationProperties.SetName(box, s.Name);
+            if (s.Tip != "") { ToolTip.SetTip(label, s.Tip); ToolTip.SetTip(box, s.Tip); }
+            int row = grid.RowDefinitions.Count;
+            grid.RowDefinitions.Add(new(GridLength.Auto));
+            foreach (var (control, column) in new (Control, int)[] { (label, 0), (box, 1) })
+            {
+                Grid.SetRow(control, row);
+                Grid.SetColumn(control, column);
+                grid.Children.Add(control);
+            }
+        }
+        return Show(owner, title, new ScrollViewer { Content = grid, MaxHeight = 520 }, "Apply", first, async () =>
+        {
+            var changed = read.Where(r => r.Value() != r.Setting.Value).ToDictionary(r => r.Setting.Name, r => r.Value());
+            if (changed.Count > 0) await apply(changed);
+            return "";
+        });
+    }
+
+    public static Task<bool> EditMethod(Window owner, string signature, string body, string note, Func<string, Task<IReadOnlyList<string>>> compile) =>
+        EditCode(owner, "Edit method", signature, body, note, "Compile", compile);
+
+    /// <summary>A small code editor. The action returns what is wrong, or nothing.</summary>
+    public static Task<bool> EditCode(Window owner, string title, string signature, string body, string note, string yes, Func<string, Task<IReadOnlyList<string>>> compile)
     {
         var editor = new TextEditor
         {
@@ -75,8 +114,8 @@ static class Dialogs
         colors.Read(body);
         editor.TextArea.TextView.LineTransformers.Add(colors);
         editor.TextChanged += (_, _) => { colors.Read(editor.Text); editor.TextArea.TextView.Redraw(); };
-        var panel = new DockPanel { Children = { Docked(new TextBlock { Text = signature, Classes = { "dim", "mono" }, Margin = new(0, 0, 0, 6) }), editor } };
-        return Show(owner, "Edit method", panel, "Compile", editor.TextArea,
+        var panel = new DockPanel { Children = { Docked(new TextBlock { Text = signature, TextWrapping = TextWrapping.Wrap, MaxWidth = 720, HorizontalAlignment = HorizontalAlignment.Left, Classes = { "dim", "mono" }, Margin = new(0, 0, 0, 6) }), editor } };
+        return Show(owner, title, panel, yes, editor.TextArea,
             async () => string.Join("\n", await compile(editor.Text)), note, resizable: true);
 
         static Control Docked(Control c) { DockPanel.SetDock(c, Dock.Top); return c; }

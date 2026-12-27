@@ -23,6 +23,7 @@
           <SolidColorBrush x:Key="Breakpoint">#e51400</SolidColorBrush>
           <SolidColorBrush x:Key="Arrow">#ffd84a</SolidColorBrush>
           <SolidColorBrush x:Key="CurrentLine">#4b4a1f</SolidColorBrush>
+          <SolidColorBrush x:Key="Same">#3a4a5e</SolidColorBrush>
         </ResourceDictionary>
         <ResourceDictionary x:Key="Light">
           <SolidColorBrush x:Key="Bg">#ffffff</SolidColorBrush>
@@ -42,6 +43,7 @@
           <SolidColorBrush x:Key="Breakpoint">#c50f1f</SolidColorBrush>
           <SolidColorBrush x:Key="Arrow">#9a6700</SolidColorBrush>
           <SolidColorBrush x:Key="CurrentLine">#fff2a8</SolidColorBrush>
+          <SolidColorBrush x:Key="Same">#cfe3f7</SolidColorBrush>
         </ResourceDictionary>
       </ResourceDictionary.ThemeDictionaries>
     </ResourceDictionary>

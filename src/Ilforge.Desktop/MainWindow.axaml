@@ -5,9 +5,11 @@
         x:Class="Ilforge.Desktop.MainWindow"
         Title="Cilantro" Width="1200" Height="780" MinWidth="640" MinHeight="400">
   <DockPanel>
+    <Menu x:Name="MainMenu" DockPanel.Dock="Top" Background="{DynamicResource Bar}" />
     <Border DockPanel.Dock="Top" Background="{DynamicResource Bar}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="6,4">
       <DockPanel>
-        <TextBox x:Name="SearchBox" DockPanel.Dock="Right" Width="280" PlaceholderText="Search names and strings (Ctrl+K)" />
+        <TextBox x:Name="SearchBox" DockPanel.Dock="Right" Width="240" PlaceholderText="Search (Ctrl+K)" ToolTip.Tip="Names, tokens and strings. /.../ is a regular expression" />
+        <ComboBox x:Name="SearchKind" DockPanel.Dock="Right" Width="120" Margin="4,0" AutomationProperties.Name="What to search" />
         <StackPanel Orientation="Horizontal" Spacing="4">
           <Button x:Name="OpenButton" Content="Open" ToolTip.Tip="Ctrl+O" />
           <Button x:Name="SaveButton" Content="Save patched" ToolTip.Tip="Ctrl+S" IsEnabled="False" />
@@ -84,7 +86,7 @@
         <edit:TextEditor x:Name="Code" Grid.Row="1" IsReadOnly="True" ShowLineNumbers="True" FontFamily="{StaticResource Mono}" FontSize="13"
                          Foreground="{DynamicResource Text}" Background="{DynamicResource Bg}" LineNumbersForeground="{DynamicResource Dim}"
                          HorizontalScrollBarVisibility="Auto" IsVisible="False" />
-        <ListBox x:Name="IL" Grid.Row="1" IsVisible="False" AutomationProperties.Name="IL instructions" ScrollViewer.HorizontalScrollBarVisibility="Auto">
+        <ListBox x:Name="IL" Grid.Row="1" IsVisible="False" AutomationProperties.Name="IL instructions" SelectionMode="Multiple" ScrollViewer.HorizontalScrollBarVisibility="Auto">
           <ListBox.ItemTemplate>
             <DataTemplate x:DataType="local:ILRow">
               <Grid ColumnDefinitions="16,16,40,76,110,Auto" Background="Transparent" Classes.current="{Binding IsCurrent}">
@@ -127,8 +129,10 @@
           <ListBox x:Name="ResultList" AutomationProperties.Name="Results">
             <ListBox.ItemTemplate>
               <DataTemplate x:DataType="local:ResultRow">
-                <StackPanel Orientation="Horizontal" Spacing="16" Background="Transparent">
-                  <TextBlock Text="{Binding Name}" />
+                <StackPanel Orientation="Horizontal" Background="Transparent">
+                  <Border Width="{Binding Indent}" />
+                  <TextBlock Tag="arrow" Text="{Binding Arrow}" Classes="dim" Width="16" TextAlignment="Center" Background="Transparent" />
+                  <TextBlock Text="{Binding Name}" Margin="0,0,16,0" />
                   <TextBlock Text="{Binding Text}" Classes="mono dim" />
                 </StackPanel>
               </DataTemplate>
@@ -188,10 +192,20 @@
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="local:Breakpoint">
                     <StackPanel Orientation="Horizontal" Spacing="12" Background="Transparent">
+                      <CheckBox IsChecked="{Binding IsEnabled, Mode=OneWay}" MinHeight="0" Padding="0" ToolTip.Tip="Switch on or off" AutomationProperties.Name="On" />
                       <TextBlock Text="{Binding Name}" />
                       <TextBlock Text="{Binding Text}" Classes="mono dim" />
                       <TextBlock Text="{Binding Shown}" Classes="mono" />
                     </StackPanel>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </TabItem>
+            <TabItem Header="Files">
+              <ListBox x:Name="LoadedFiles" AutomationProperties.Name="Loaded files">
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="local:FileRow">
+                    <TextBlock Text="{Binding Name}" ToolTip.Tip="{Binding Path}" Background="Transparent" />
                   </DataTemplate>
                 </ListBox.ItemTemplate>
               </ListBox>

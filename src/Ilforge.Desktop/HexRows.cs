@@ -46,6 +46,8 @@ sealed record HexRow(FileBytes File, int Offset)
 sealed class HexRows(FileBytes file) : IList, IReadOnlyList<HexRow>
 {
     public FileBytes File => file;
+    /// <summary>What is marked was searched for, and is not the selected member.</summary>
+    public bool Found { get; init; }
     public int Count => (int)(((long)file.Data.Length + HexRow.Width - 1) / HexRow.Width);
     public HexRow this[int index] => (uint)index < (uint)Count ? new(file, index * HexRow.Width) : throw new ArgumentOutOfRangeException(nameof(index));
     public int IndexOf(object? value) => value is HexRow r && ReferenceEquals(r.File, file) ? r.Offset / HexRow.Width : -1;
