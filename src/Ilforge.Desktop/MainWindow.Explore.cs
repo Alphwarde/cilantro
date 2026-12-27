@@ -388,7 +388,7 @@ public sealed partial class MainWindow
     {
         if (ShownText is not { Length: > 0 } text || CurrentEntry is not { } entry) return;
         var name = string.Concat(entry.Name.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
-        var file = await StorageProvider.SaveFilePickerAsync(new() { Title = "Save code", SuggestedFileName = name + (tab.View == View.IL ? ".il" : entry.IsCode || entry.Kind == "module" ? ".cs" : ".txt") });
+        var file = await StorageProvider.SaveFilePickerAsync(new() { Title = "Save code", SuggestedFileName = name + (tab.View == View.IL ? ".il" : tab.View == View.VisualBasic && (entry.IsCode || entry.Kind == "module") ? ".vb" : entry.IsCode || entry.Kind == "module" ? ".cs" : ".txt") });
         if (file?.TryGetLocalPath() is not { } path) return;
         await File.WriteAllTextAsync(path, text);
         Say($"Saved {path}");

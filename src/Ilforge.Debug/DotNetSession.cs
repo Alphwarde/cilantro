@@ -1,9 +1,12 @@
-using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace Ilforge.Debug;
 
-public sealed record DotNetFrame(int Level, string Function, string File, int Line, uint Token, int ILOffset, string Module);
+public sealed record DotNetFrame(int Level, string Function, string File, int Line, uint Token, int ILOffset, string Module)
+{
+    /// <summary>The original file it is in, if the debugger says.</summary>
+    public string? Path { get; init; }
+}
 public sealed record DotNetThread(string Id, string Name, bool Current);
 public sealed record Variable(string Name, string Type, string Value);
 /// <param name="Id">For Inside and Change. Good until the program moves.</param>
@@ -13,9 +16,7 @@ public sealed record DotNetBreakpoint(int Number, string Module, string File, in
 /// <summary>Debugs .NET programs through netcoredbg, showing decompiled C#.</summary>
 public sealed partial class DotNetSession : IDisposable
 {
-    readonly string folder;    // of the original
-    readonly string app;       // name without extension
-    readonly bool selfContained;
+    readonly ProgramFiles files;
     readonly string debugger;
     readonly List<DotNetBreakpoint> breakpoints = [];
     readonly Dictionary<int, string> ids = []; // our number -> netcoredbg's, for this run
@@ -26,17 +27,14 @@ public sealed partial class DotNetSession : IDisposable
     volatile bool alive, disposed;
     readonly object points = new(); // held while breakpoints change, so none is lost when they do as the program starts
     readonly object ending = new();
-    readonly Func<string, byte[]?> contents;
 
-    readonly List<DebugCopy> copies = [];
     readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> modules = new(); // netcoredbg's id -> file
-    readonly Action<string> say;
     string? thread; // chosen by the user, until the program moves
 
     /// <summary>The program's main file.</summary>
-    public DebugCopy Copy => copies[0];
+    public DebugCopy Copy => files.Copies[0];
     /// <summary>The main file and every library that is decompiled too.</summary>
-    public IReadOnlyList<DebugCopy> Copies => copies;
+    public IReadOnlyList<DebugCopy> Copies => files.Copies;
     /// <summary>Exceptions to stop at as soon as they are thrown. "*" is all of them.</summary>
     public HashSet<string> Catches { get; } = [];
     public bool Alive => alive;
@@ -47,67 +45,21 @@ public sealed partial class DotNetSession : IDisposable
     public string? StartFolder { get; set; }
     public IReadOnlyList<DotNetBreakpoint> Breakpoints => breakpoints;
 
-    /// <summary>The .dll to debug if the path is a .NET program: the .dll itself, or a launcher next to it.</summary>
-    public static string? FindDll(string path)
-    {
-        var dll = Path.GetExtension(path).Equals(".dll", StringComparison.OrdinalIgnoreCase) ? path : path + ".dll";
-        return File.Exists(dll) && File.Exists(Path.ChangeExtension(dll, ".runtimeconfig.json")) ? dll : null;
-    }
-
     /// <param name="say">Told about slow work and about libraries that have to be left out.</param>
     /// <param name="contents">Gives the bytes to use for a file, or null for what is on disk.</param>
     public DotNetSession(string dll, Action<string>? say = null, Func<string, byte[]?>? contents = null)
     {
-        this.contents = contents ?? (_ => null);
-        this.say = say ?? (_ => { });
-        folder = Path.GetDirectoryName(Path.GetFullPath(dll))!;
-        app = Path.GetFileNameWithoutExtension(dll);
+        files = new(dll, say, contents);
         debugger = FindDebugger() ?? throw new DebuggerException("netcoredbg is needed for .NET programs. Run ./build in the cilantro folder to install it.");
-        using (var config = JsonDocument.Parse(File.ReadAllText(Path.Combine(folder, app + ".runtimeconfig.json")), new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true }))
-            selfContained = config.RootElement.TryGetProperty("runtimeOptions", out var o) && o.TryGetProperty("includedFrameworks", out _);
-        copies.Add(Prepare(dll));
-        foreach (var name in OwnLibraries())
-            try { copies.Add(Prepare(Path.Combine(folder, name + ".dll"))); }
-            catch (DebuggerException e) { this.say($"{e.Message} It can run, but not be looked into."); }
     }
 
-    DebugCopy Prepare(string dll) => DebugCopy.For(dll, () => say($"Decompiling {Path.GetFileName(dll)}. This is only needed once..."), contents(dll));
-
-    /// <summary>Libraries built together with the program. Downloaded packages and .NET itself are left alone.</summary>
-    IEnumerable<string> OwnLibraries()
-    {
-        var file = Path.Combine(folder, app + ".deps.json");
-        if (!File.Exists(file)) return [];
-        var names = new HashSet<string>();
-        try
-        {
-            using var deps = JsonDocument.Parse(File.ReadAllText(file));
-            var own = deps.RootElement.GetProperty("libraries").EnumerateObject().Where(l => l.Value.GetProperty("type").GetString() == "project").Select(l => l.Name).ToHashSet();
-            foreach (var library in deps.RootElement.GetProperty("targets").EnumerateObject().SelectMany(t => t.Value.EnumerateObject()))
-                if (own.Contains(library.Name) && library.Value.TryGetProperty("runtime", out var files))
-                    foreach (var f in files.EnumerateObject()) names.Add(Path.GetFileNameWithoutExtension(f.Name));
-        }
-        catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException) { return []; }
-        names.Remove(app);
-        return names.Where(n => File.Exists(Path.Combine(folder, n + ".dll"))).Order();
-    }
-
+    public static string? FindDll(string path) => ProgramFiles.FindDll(path);
     /// <summary>Other .dll files next to the program, which AddLibrary can take.</summary>
-    public IEnumerable<string> OtherLibraries() =>
-        Directory.EnumerateFiles(folder, "*.dll").Select(f => Path.GetFileNameWithoutExtension(f)).Where(n => copies.All(c => c.Name != n)).Order();
-
+    public IEnumerable<string> OtherLibraries() => files.OtherLibraries();
     /// <summary>Decompiles one more library. It counts from the next start.</summary>
-    public DebugCopy AddLibrary(string name)
-    {
-        if (name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) name = name[..^4];
-        if (copies.FirstOrDefault(c => c.Name == name) is { } known) return known;
-        if (name.Contains('/') || !File.Exists(Path.Combine(folder, name + ".dll"))) throw new DebuggerException($"There is no {name}.dll next to the program.");
-        var copy = Prepare(Path.Combine(folder, name + ".dll"));
-        copies.Add(copy);
-        return copy;
-    }
+    public DebugCopy AddLibrary(string name) => files.AddLibrary(name);
 
-    public DebugCopy? CopyOf(DotNetFrame frame) => copies.FirstOrDefault(c => c.Name == frame.Module);
+    public DebugCopy? CopyOf(DotNetFrame frame) => Copies.FirstOrDefault(c => c.Name == frame.Module);
 
     static string? FindDebugger()
     {
@@ -123,9 +75,8 @@ public sealed partial class DotNetSession : IDisposable
     public Stop Run(bool stayAtEntry)
     {
         End();
-        runFolder = MakeRunFolder();
-        var target = selfContained ? Shell.Quote(Path.Combine(runFolder, app)) : "dotnet " + Shell.Quote(Path.Combine(runFolder, app + ".dll"));
-        client = new(debugger, ["--interpreter=mi", "--", "/bin/sh", "-c", $"{(StartFolder is null ? "" : $"cd {Shell.Quote(StartFolder)} && ")}exec {target} {Redirections ?? TargetTerminal.Redirections()} {Arguments}"]);
+        runFolder = files.MakeRunFolder();
+        client = new(debugger, ["--interpreter=mi", "--", "/bin/sh", "-c", $"{(StartFolder is null ? "" : $"cd {Shell.Quote(StartFolder)} && ")}exec {files.Command(runFolder)} {Redirections ?? TargetTerminal.Redirections()} {Arguments}"]);
         client.News += r => { if (r.Class == "library-loaded") modules[r.Values.Get("id")] = r.Values.Get("target-name"); };
         lock (points)
         {
@@ -137,32 +88,8 @@ public sealed partial class DotNetSession : IDisposable
         var stop = Go("-exec-run");
         if (stop.Reason != "entry-point-hit") return stop;
         var frame = stop.Details["frame"];
-        if (stayAtEntry || breakpoints.Any(b => b.Module == app && b.File == frame.Get("fullname") && b.Line == frame.Int("line"))) return stop;
+        if (stayAtEntry || breakpoints.Any(b => b.Module == files.App && b.File == frame.Get("fullname") && b.Line == frame.Int("line"))) return stop;
         return Continue();
-    }
-
-    /// <summary>
-    /// The program's folder again, but with our copies of the files we decompiled. The rest are links, so the program finds
-    /// everything it expects and nothing of the user's is written to.
-    /// </summary>
-    string MakeRunFolder()
-    {
-        var run = Directory.CreateTempSubdirectory("coriander-").FullName;
-        HashSet<string> replaced = [app, .. copies.SelectMany(c => new[] { c.Name + ".dll", c.Name + ".pdb" })];
-        foreach (var item in new DirectoryInfo(folder).EnumerateFileSystemInfos())
-        {
-            if (replaced.Contains(item.Name) && item is not DirectoryInfo) continue;
-            if (item is DirectoryInfo) Directory.CreateSymbolicLink(Path.Combine(run, item.Name), item.FullName);
-            else File.CreateSymbolicLink(Path.Combine(run, item.Name), item.FullName);
-        }
-        foreach (var c in copies)
-        {
-            File.Copy(c.Dll, Path.Combine(run, c.Name + ".dll"));
-            File.Copy(c.Pdb, Path.Combine(run, c.Name + ".pdb"));
-        }
-        var launcher = Path.Combine(folder, app);
-        if (File.Exists(launcher)) File.Copy(launcher, Path.Combine(run, app));
-        return run;
     }
 
     public Stop Continue() => Go("-exec-continue");
@@ -206,8 +133,7 @@ public sealed partial class DotNetSession : IDisposable
         client = null;
         ids.Clear();
         modules.Clear();
-        // Only our own links and copies: links are removed, never what they point to
-        if (runFolder is not null && Directory.Exists(runFolder)) Directory.Delete(runFolder, true);
+        ProgramFiles.Remove(runFolder);
         runFolder = null;
     }
 
@@ -264,9 +190,9 @@ public sealed partial class DotNetSession : IDisposable
     public (IReadOnlyList<DebugCopy> Copies, string Place) Within(string text)
     {
         int mark = text.IndexOf('!');
-        if (mark < 1) return (copies, text);
+        if (mark < 1) return (Copies, text);
         var name = text[..mark];
-        return ([copies.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) ?? throw new DebuggerException($"{name} is not decompiled. The command lib adds it.")], text[(mark + 1)..]);
+        return ([Copies.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) ?? throw new DebuggerException($"{name} is not decompiled. The command lib adds it.")], text[(mark + 1)..]);
     }
 
     /// <summary>Methods by name, Type.name or token. A token alone means the main file, since every library has its own.</summary>
@@ -293,7 +219,7 @@ public sealed partial class DotNetSession : IDisposable
 
     /// <summary>Every .NET file the program has loaded so far. Our own copies are given as the files they were made from.</summary>
     public IReadOnlyList<string> Loaded() =>
-        [.. modules.Values.Where(f => f != "").Select(f => Path.GetDirectoryName(f) == runFolder ? Path.Combine(folder, Path.GetFileName(f)) : f).Distinct().OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)];
+        [.. modules.Values.Where(f => f != "").Select(f => Path.GetDirectoryName(f) == runFolder ? Path.Combine(files.Folder, Path.GetFileName(f)) : f).Distinct().OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)];
 
     [GeneratedRegex(@"^(\*|[\w.+`]+)$")] private static partial Regex ExceptionName();
 

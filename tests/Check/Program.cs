@@ -318,7 +318,7 @@ Task("14 adding and deleting", () =>
     Assert(Run(m, shapes) == "4 8 Shapes.Counter True|14", "new members, constructors included, should work: " + Run(m, shapes));
     var twice = m.AddMembers(Type(m, "Counter"), "int count;");
     Assert(!twice.Ok, "a second field of the same name is refused");
-    var wrong = m.AddMembers(Type(m, "Counter"), "public int One() => 1;\npublic Counter(char c) { nope = 1; }");
+    var wrong = m.AddMembers(Type(m, "Counter"), "public int One() => 1;\npublic Counter(long c) { nope = 1; }");
     Assert(!wrong.Ok && wrong.Errors[0].StartsWith("(2,26)"), "errors point at the user's text: " + string.Join(" ", wrong.Errors));
 
     m = Shapes();
@@ -450,6 +450,191 @@ Task("20 bytes and structure", () =>
     m.SetOptions(new("7.3", ["ForEachStatement"]));
     Assert(!m.Decompile(Method(m, "Main")).Contains("foreach") && !m.Decompile(Type(m, "Circle")).Contains("namespace Shapes;"), "options change the C#");
 });
+Task("22 whole types", () =>
+{
+    // Editing text the way a person would
+    void Edit(IModule m, string type, params (string From, string To)[] changes)
+    {
+        var text = m.GetTypeText(Type(m, type));
+        foreach (var (from, to) in changes)
+        {
+            Assert(text.Contains(from), $"{type} should contain {from}:\n{text}");
+            text = from == "}" ? text[..text.LastIndexOf('}')] + to + "\n}" : text.Replace(from, to);
+        }
+        Good(m.ReplaceType(Type(m, type), text));
+    }
+    var m = Shapes();
+    var untouched = m.GetBytes(m.Info is var _ ? 1u : 0).Data;
+    foreach (var t in m.GetTypes().Where(t => t.Name is not "<Module>" && t.Namespace == "Shapes")) Good(m.ReplaceType(t.Token, m.GetTypeText(t.Token)));
+    Assert(!m.IsEdited && m.UndoName is null, "the same text changes nothing");
+
+    // New members that use each other, a changed field value, code that was there before
+    Edit(m, "Counter", ("int count;", "int count = Start * 2; private static readonly int Start = Compute(); static int Compute() { return 20; }"),
+        ("count++", "count += Step(this)"), ("}", "public static int Step(Counter c) => c.Next().Size; Counter Next() { Size++; return this; } public int Size { get; private set; } = 4;"));
+    Assert(Run(m, shapes) == Before.Replace("changed 1", "changed 45"), "a class: " + Run(m, shapes));
+    Assert(m.UndoName == "Edit Counter", "it is one change");
+    m.Undo();
+    Assert(m.UndoName is null && Run(m, shapes) == Before && m.GetBytes(1).Data.SequenceEqual(untouched), "which undo takes back whole");
+    m.Redo();
+    Assert(Run(m, shapes) == Before.Replace("changed 1", "changed 45"), "and redo brings back");
+    Edit(m, "Counter", ("int Start = Compute()", "int Start = 7"), ("Size { get; private set; } = 4;", "Size { get; set; }"));
+    Assert(Run(m, shapes) == Before.Replace("changed 1", "changed 15"), "added members can be edited again: " + Run(m, shapes));
+
+    // Another signature: everything in the class that uses it has to follow
+    m = Shapes();
+    Edit(m, "Program", ("int Safe(string text)", "long Safe(string text, int otherwise = -5)"), ("return -1;", "return otherwise;"), ("Answer = 42", "Answer = 43"), ("Triple(42)", "Triple(Answer)"));
+    Assert(Run(m, shapes) == Before.Replace("126", "129").Replace("|-1|", "|-5|"), "another signature and constant: " + Run(m, shapes));
+    var refused = m.ReplaceType(Type(m, "Pair`1"), m.GetTypeText(Type(m, "Pair`1")).Replace("Swap()", "Turn()"));
+    Assert(!refused.Ok && refused.Errors[0].Contains("Pair`1.Swap is still used by Program.Main"), "what others use can't go: " + string.Join(" ", refused.Errors));
+
+    // Structs, generic classes, interfaces
+    m = Shapes();
+    Edit(m, "Point", ("}", """
+        public static readonly Point Zero = new Point(0, 0);
+        public Point(int both) : this(both, both + 1) { X++; }
+        public Point(string s) { X = s.Length; }
+        public static Point operator +(Point a, Point b) => new Point(a.X + b.X, a.Y + b.Y);
+        public static bool operator true(Point a) => a.X != 0;
+        public static bool operator false(Point a) => a.X == 0;
+        public static implicit operator Point(int n) => new Point(n);
+        public static explicit operator int(Point p) => p.X * p.Y;
+        public static explicit operator long(Point p) => p.X;
+        public int this[int i] { get => i == 0 ? X : Y; set { if (i == 0) X = value; else Y = value; } }
+        public readonly int Sum => X + Y;
+        public struct Part { public int A = 3; public Part() { } public int Twice() => A * 2; }
+        public Part GetPart() => new Part();
+        """));
+    Edit(m, "Pair`1", ("}", "public static int Made = 1; public T Pick<U>(U which, Func<U, bool> first) where U : notnull { Made++; return first(which) ? First : Second; } public Pair(T one) : this() { First = one; } "),
+        ("public T First", "public Pair() { Second = default(T); }\n public T First"));
+    Edit(m, "IShape", ("}", "string Name => Describe().ToUpper() + Kind(this); static string Kind(IShape s) => s.Area > 10 ? \"big\" : \"small\";"));
+    Good(m.ReplaceBody(Method(m, "Main"), """
+        var p = new Point(1) + 5; p[1] = 40;
+        Console.WriteLine($"{p} {p[0]} {(int)p} {(long)p} {p.Sum} {new Point("abc")} {Point.Zero} {p.GetPart().Twice()} {(p ? "yes" : "no")}");
+        var pair = new Pair<string>("one") { Second = "two" };
+        Console.WriteLine(pair.Pick(3, n => n > 2) + pair.Pick("x", s => s == "y") + Pair<string>.Made + Pair<int>.Made);
+        Console.WriteLine(((IShape)new Square(4)).Name);
+        """));
+    Assert(Run(m, shapes) == "8,40 8 320 8 48 3,0 0,0 6 yes|onetwo31|SQUARE 16big", "structs, operators, generics, interfaces: " + Run(m, shapes));
+    var shown = m.Decompile(Type(m, "Point"));
+    Assert(shown.Contains("operator +(Point a, Point b)") && shown.Contains("implicit operator Point(int n)") && shown.Contains("explicit operator long(Point p)") && shown.Contains("this[int i]"), "the decompiler sees them as what they are:\n" + shown);
+
+    // Interfaces of a class, base calls, attributes, async, iterators, events, extension methods
+    m = Shapes();
+    Edit(m, "Counter", ("public class Counter", "public sealed class Counter : List<string>, IDisposable, IEnumerable<int>, IComparable<Counter>"), ("}", """
+        public Counter(string first) : base(new string[] { first, Tail }) { count = Count; }
+        public Counter() { }
+        const string Tail = "tail";
+        public void Dispose() { Add("disposed"); Other?.Invoke(this, EventArgs.Empty); }
+        IEnumerator<int> IEnumerable<int>.GetEnumerator() { for (int i = 0; i < count; i++) yield return i; }
+        int IComparable<Counter>.CompareTo(Counter other) => count - other.count;
+        public new void Add(string s) { base.Add(s + "!"); }
+        public override string ToString() => string.Join("+", this.Select((string s) => s + Tail.Length));
+        public async Task<int> Later(int n) { await Task.Delay(1); return n + count; }
+        public async Task Nothing() { }
+        public event EventHandler Other;
+        [Obsolete("no")] [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)] public static void Old() { }
+        """));
+    Edit(m, "Program", ("}", "public static int Half(this int n, int by = 2) => n / by;"));
+    Good(m.ReplaceBody(Method(m, "Main"), """
+        var c = new Counter("head"); c.Other += (s, e) => Console.WriteLine("other");
+        using (c) Console.WriteLine(((IEnumerable<int>)c).Sum() + " " + ((IComparable<Counter>)c).CompareTo(new Counter()) + " " + c.Later(5).Result.Half());
+        c.Nothing().Wait();
+        Console.WriteLine(c + " " + typeof(Counter).GetMethod("Old").IsDefined(typeof(ObsoleteAttribute), false) + typeof(Counter).GetMethod("Old").MethodImplementationFlags);
+        """));
+    Assert(Run(m, shapes) == "1 2 3|other|head4+tail4+disposed!4 TrueNoInlining", "interfaces and the rest: " + Run(m, shapes));
+    Assert(m.Decompile(Method(m, "Main")).Contains(".Half("), "an extension method is called like one");
+    Edit(m, "Counter", ("}", "public string? Maybe(string sure, List<string?> many) => null; public string Sure = \"\"; public object? Unsure { get; set; }"));
+    foreach (var part in new[] { "string? Maybe(string sure, List<string?> many)", "string Sure =", "object? Unsure", "event EventHandler Other", "Action<int>? Changed" })
+        Assert(m.GetTypeText(Type(m, "Counter")).Contains(part), $"what can be null is kept: {part}\n" + m.GetTypeText(Type(m, "Counter")));
+    Edit(m, "Counter", ("[Obsolete(\"no\")]", "[Obsolete(\"yes\")]"), ("public async Task<int> Later", "private protected async Task<int> Later"), ("return n + count", "return n * count"));
+    Assert(m.GetTypeText(Type(m, "Counter")).Contains("Obsolete(\"yes\")") && m.GetTypeText(Type(m, "Counter")).Contains("private protected async Task<int> Later"), "attributes and visibility");
+
+    // Enums, nested types
+    m = Shapes();
+    Good(m.AddTypes("namespace Shapes; public enum Size : byte { Small, Big = 4 } public class Outer { int secret = 3; public class In { public int V = 1; } }"));
+    Edit(m, "Size", ("Small = 0", "Tiny, Small"), ("Big = 4", "Big = 9, Huge"));
+    Edit(m, "Outer", ("V = 1;", "V = 5; public In(Outer o) { V += o.secret + new Later { N = 2 }.Get(o); }"), ("secret = 3;", "secret = 4; public class Later { public int N { get; set; } public int Get(Outer o) => N + o.Mine(); } int Mine() => secret * 100;"));
+    Good(m.ReplaceBody(Method(m, "Main"), "Console.WriteLine($\"{(int)Size.Small} {(int)Size.Huge} {new Outer.In(new Outer()).V}\");"));
+    Assert(Run(m, shapes) == "1 10 411", "enums and nested types: " + Run(m, shapes));
+
+    // Properties that only a constructor may set
+    m = Shapes();
+    Good(m.AddTypes("namespace Shapes; public class Fixed<T> { public T Only { get; } public static int Count { get; } public T Init { get; init; } public Fixed(T x) { Only = x; } static Fixed() { Count = 1; } }"));
+    Edit(m, "Fixed`1", ("Only = x;", "Only = x; Init = Only; Again = Init;"), ("Count = 1", "Count = 2; Count += 3"), ("}", "public T Again { get; init; }"));
+    Good(m.ReplaceBody(Method(m, "Main"), "var f = new Fixed<int>(7); var g = new Fixed<string>(\"s\") { Again = \"t\" }; Console.WriteLine($\"{f.Only} {f.Init} {f.Again} {Fixed<int>.Count} {g.Init} {g.Again}\");"));
+    Assert(Run(m, shapes) == "7 7 7 5 s t", "properties without set: " + Run(m, shapes));
+
+    // Mistakes point at the right place and leave nothing behind
+    m = Shapes();
+    var original = m.GetTypeText(Type(m, "Counter"));
+    var lines = original.Split('\n').ToList();
+    int at = lines.FindIndex(l => l.Contains("count++"));
+    lines[at] = lines[at].Replace("count++", "count = nope");
+    lines[lines.FindIndex(l => l.Contains("int count"))] += " public int Two() => missing;";
+    var wrong = m.ReplaceType(Type(m, "Counter"), string.Join("\n", lines));
+    Assert(!wrong.Ok && !m.IsEdited, "mistakes are refused");
+    Assert(wrong.Errors.Any(e => e.StartsWith($"({at + 1},{lines[at].IndexOf("nope") + 1}): ") || e.Contains("missing") && e.StartsWith($"({lines.FindIndex(l => l.Contains("missing")) + 1},{lines.Single(l => l.Contains("missing")).IndexOf("missing") + 1}): ")), "with their place: " + string.Join(" ", wrong.Errors));
+    foreach (var (from, to, says) in new[] { ("class Counter", "class Counter : IDisposable", "needs Dispose"), ("class Counter", "class Counter : string", "derived from"), ("class Counter", "class Counter : Nope", "Nope"), ("class Counter", "class Other", "rename"), ("int count;", "int count", "error"), ("int count;", "int count; Missing x;", "Missing") })
+        Assert(m.ReplaceType(Type(m, "Counter"), original.Replace(from, to)) is { Ok: false } r && string.Join(" ", r.Errors).Contains(says) && !m.IsEdited, $"{to} should be refused with a word about {says}: {string.Join(" ", m.ReplaceType(Type(m, "Counter"), original.Replace(from, to)).Errors)}");
+    Assert(m.ReplaceType(Type(m, "Circle"), m.GetTypeText(Type(m, "Square")).Replace("Square", "Circle")) is { Ok: false }, "a class has to keep what its interface needs");
+});
+Task("23 base calls into generic classes", () =>
+{
+    var m = Shapes();
+    Good(m.AddTypes("""
+        namespace Shapes;
+        public class Low<T> { public virtual string Say(T x, List<T> all) => "low " + x + all.Count; }
+        public class Mid<A, B> : Low<B> { }
+        public class Top : Mid<int, string> { public override string Say(string x, List<string> all) => "top"; }
+        public class Words : List<string> { public override string ToString() => "words"; }
+        """));
+    Good(m.ReplaceBody(m.GetTypes().Single(t => t.Name == "Top").Members.Single(x => x.Name == "Say").Token, "return base.Say(x + \"?\", all) + base.ToString().Length;"));
+    Good(m.ReplaceBody(Method(m, "Main"), "Console.WriteLine(new Top().Say(\"a\", [\"b\"]));"));
+    Assert(Run(m, shapes) == "low a?110", "base should be the generic class: " + Run(m, shapes));
+});
+Task("24 Visual Basic", () =>
+{
+    var m = Shapes();
+    var type = m.DecompileToBasic(Type(m, "Counter"));
+    Assert(type.Contains("Public Class Counter") && type.Contains("Public Sub Raise()") && type.Contains("RaiseEvent Changed(count)"), type);
+    var method = m.DecompileToBasic(Method(m, "Raise"));
+    Assert(method.Contains("Public Sub Raise()") && method.Contains("RaiseEvent Changed(count)") && !method.Contains("Class") && !method.Contains("Ilforge"), "one method, with what its class knows:\n" + method);
+    Assert(m.DecompileToBasic(m.GetTypes().Single(t => t.Name == "Counter").Members.Single(x => x.Name == "count").Token).Contains("Private count As Integer"), "one field");
+    Assert(m.DecompileToBasic(1).Contains("<Assembly:"), "the file's attributes");
+    foreach (var t in m.GetTypes().Where(t => t.Namespace == "Shapes")) foreach (var x in t.Members)
+        Assert(m.DecompileToBasic(x.Token) is { Length: > 0 } text && !text.Contains("   at ") && !text.Contains("Ilforge"), $"{t.Name}.{x.Name}");
+});
+Task("25 scripts", () =>
+{
+    var m = Shapes();
+    var output = new System.Text.StringBuilder();
+    var script = new Scripting(new ScriptGlobals(s => output.Append(s), new Engine().Open, (_, t) => output.Append($"show {t:X}")) { Files = [m], File = m });
+    string Do(string code, CancellationToken stop = default) { output.Clear(); var wrong = script.Run(code, stop).GetAwaiter().GetResult(); return wrong + output; }
+    Assert(Do("var all = Types().ToList(); int n = 2;") == "", "declarations say nothing");
+    Assert(Do("all.Count(t => t.Name == \"Counter\") + n") == "3\n", "variables stay, and a value is printed: " + output);
+    Assert(Do("Print(1);\nPrint(nope);") is var e && e.StartsWith("(2,7): error CS0103"), "mistakes have a place: " + e);
+    Assert(Do("throw new Exception(\"oh\");") == "Exception: oh", "exceptions are shown");
+    Assert(Do("foreach (var x in new[] { 1, 2, 3 }) { if (x == 2) continue; Print(x); }\nfor (int i = 0; ; i++) if (i > 3) { Print(i); break; }\nwhile (n < 5) n++;\ndo n++; while (n < 9);\nn") == "1\n3\n4\n9\n", "loops work as before: " + output);
+    foreach (var loop in new[] { "while (true) ;", "for (;;) { }", "int f() { do { } while (true); } f()", "a: goto a;" })
+        Assert(Do(loop, new CancellationTokenSource(400).Token) == "Stopped.", $"{loop} can be stopped");
+
+    // Everything a script changes is one change
+    m.BeginGroup("Script");
+    Assert(Do("var c = all.Single(t => t.Name == \"Counter\"); File.AddMembers(c.Token, \"public int One() => 1;\"); File.AddMembers(c.Token, \"public int Two() => One() + 1;\"); File.Rename(c.Token, \"Meter\"); File.Undo(); File.Undo(); File.Undo(); File.Undo()") == "", "Undo stops where the script began: " + output);
+    Assert(!m.EndGroup() && !m.IsEdited, "nothing is left of it");
+    m.Rename(Type(m, "Counter"), "Meter");
+    m.BeginGroup("Script");
+    m.AddMembers(Type(m, "Meter"), "public int One() => 1;");
+    m.SetBytes(0x40, [1, 2, 3]);
+    m.Rename(Type(m, "Meter"), "Gauge");
+    Assert(m.EndGroup() && m.UndoName == "Script", "a group is one change");
+    Assert(new Engine().Open(Saved(m)).GetTypes().Any(t => t.Name == "Gauge"), "with what came after the bytes");
+    m.Undo();
+    Assert(m.UndoName!.Contains("Meter") || m.UndoName.Contains("Counter"), "and one to take back: " + m.UndoName);
+    Assert(m.GetTypes().Any(t => t.Name == "Meter") && m.GetBytes(1).Data[0x40] != 1, "to where it was");
+    m.Redo();
+    Assert(m.GetTypes().Any(t => t.Name == "Gauge"), "and again");
+});
 Task("21 precompiled files", () =>
 {
     var runtime = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
@@ -499,9 +684,16 @@ string Run(IModule m, string? target = null)
         var err = p.StandardError.ReadToEndAsync();
         var text = p.StandardOutput.ReadToEnd().Trim().ReplaceLineEndings("|");
         p.WaitForExit();
-        return text.Length > 0 ? text : err.Result.Trim();
+        return text.Length > 0 && p.ExitCode == 0 ? text : (text + " " + err.Result).Trim();
     }
     finally { Directory.Delete(dir, true); }
+}
+
+string Saved(IModule m)
+{
+    var path = Path.Combine(Directory.CreateTempSubdirectory("ilforge-check").FullName, "Saved.dll");
+    using (var f = File.Create(path)) m.Save(f);
+    return path;
 }
 
 string DotNet(params string[] arguments)

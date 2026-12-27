@@ -1,5 +1,6 @@
 using Avalonia.Threading;
 using Ilforge.Debug;
+using Ilforge.Live;
 
 namespace Ilforge.Desktop;
 
@@ -32,7 +33,11 @@ sealed class Breakpoint(OpenModule module, uint method, int start, int end, stri
     public int? Number { get; set; } // the running program's
 }
 
-sealed record StartOptions(string Arguments, bool StopAtStart, bool StopAtExceptions, string Exceptions = "");
+/// <param name="StopAtStart">At the first line, or right away for a program that runs already.</param>
+sealed record StartOptions(string Arguments, bool StopAtStart, bool StopAtExceptions, string Exceptions = "")
+{
+    public IEnumerable<string> Caught => StopAtExceptions ? Exceptions.Split([' ', ',', ';'], StringSplitOptions.RemoveEmptyEntries).DefaultIfEmpty("*") : [];
+}
 
 /// <summary>
 /// Runs one program at a time. Everything here is called on the window's thread; the debugger itself answers on others,
@@ -42,11 +47,10 @@ sealed class Debugger
 {
     readonly SemaphoreSlim gate = new(1); // the program is moving, or someone is looking at it
     readonly Func<string, byte[]?> contents;
-    DotNetSession? session;
+    LiveSession? session;
     TargetPipes? pipes;
     int? once;       // the breakpoint of RunTo
     object? current; // changes with every start and stop, so old answers can be told apart
-    string folder = "";
 
     public RunState State { get; private set; }
     public List<Breakpoint> Breakpoints { get; } = [];
@@ -64,31 +68,38 @@ sealed class Debugger
 
     // ---------- running ----------
 
+    /// <summary>The program was running before, and stopping only lets go of it.</summary>
+    public bool IsAttached => session?.IsAttached == true;
+    /// <summary>The program can be written to.</summary>
+    public bool HasInput => pipes is not null;
+
     /// <param name="open">Files open in the window. Those next to the program can be looked into while it runs.</param>
-    public async Task Start(string program, StartOptions options, IReadOnlyList<string> open)
+    public Task Start(string program, StartOptions options, IReadOnlyList<string> open) => Begin(options, (say, me) =>
     {
-        if (!OperatingSystem.IsLinux()) throw new DebuggerException("Debugging needs Linux for now.");
+        var files = new ProgramFiles(program, say, contents);
+        foreach (var file in open.Where(f => Path.GetDirectoryName(f) == Path.GetDirectoryName(program) && f.EndsWith(".dll")))
+            try { files.AddLibrary(Path.GetFileName(file)); }
+            catch (DebuggerException e) { say(e.Message); }
+        var io = new TargetPipes(Collect(me));
+        try { return (ClrSession.Launch(files, options.Arguments, io.Redirections, Path.GetDirectoryName(program), say), io); }
+        catch { io.Dispose(); throw; }
+    });
+
+    /// <param name="make">Gives the session that attaches or connects.</param>
+    public Task Attach(StartOptions options, Func<Action<string>, LiveSession> make) => Begin(options, (say, _) => (make(say), null));
+
+    async Task Begin(StartOptions options, Func<Action<string>, object, (LiveSession, TargetPipes?)> make)
+    {
         await Stop();
         var me = current = new object();
         Set(RunState.Starting);
-        DotNetSession? s = null;
+        LiveSession? s = null;
         TargetPipes? p = null;
         try
         {
             void Say(string text) => Dispatcher.UIThread.Post(() => { if (current == me) Said?.Invoke(text); });
-            folder = Path.GetDirectoryName(program)!;
-            (s, p) = await Task.Run(() =>
-            {
-                var made = new DotNetSession(program, Say, contents) { Arguments = options.Arguments, StartFolder = Path.GetDirectoryName(program) };
-                foreach (var file in open.Where(f => Path.GetDirectoryName(f) == Path.GetDirectoryName(program) && f.EndsWith(".dll")))
-                    try { made.AddLibrary(Path.GetFileName(file)); }
-                    catch (DebuggerException e) { Say(e.Message); }
-                if (options.StopAtExceptions)
-                    foreach (var name in options.Exceptions.Split([' ', ',', ';'], StringSplitOptions.RemoveEmptyEntries).DefaultIfEmpty("*")) made.Catch(name);
-                var io = new TargetPipes(Collect(me));
-                made.Redirections = io.Redirections;
-                return (made, io);
-            });
+            (s, p) = await Task.Run(() => make(Say, me));
+            foreach (var name in options.Caught) s.Catch(name);
             if (current != me) { await Task.Run(() => Close(s, p)); return; }
             (session, pipes) = (s, p);
             foreach (var b in Breakpoints.ToList()) { b.Hits = 0; await Insert(b); }
@@ -133,7 +144,7 @@ sealed class Debugger
     }
 
     /// <summary>Breakpoints can have more to say than the debugger underneath knows of: hit counts and messages.</summary>
-    async Task<bool> StaysAt(Stop stop, DotNetSession s, bool step)
+    async Task<bool> StaysAt(Stop stop, LiveSession s, bool step)
     {
         if (stop.Exited || stop.Reason != "breakpoint-hit" || s.NumberOf(stop.Details.Get("bkptno")) is not int number) return true;
         if (Breakpoints.FirstOrDefault(b => b.Number == number) is not { } b) return true;
@@ -151,7 +162,7 @@ sealed class Debugger
         return step || b.Message is null && b.Hits >= b.FromHit;
     }
 
-    async Task Move(Func<DotNetSession, Stop> how, bool step = false)
+    async Task Move(Func<LiveSession, Stop> how, bool step = false)
     {
         var (s, me) = (session!, current);
         Set(RunState.Running);
@@ -176,8 +187,20 @@ sealed class Debugger
         Stopped?.Invoke(stop);
     }
 
+    /// <summary>The file the program started with. Waits a little for the program to tell.</summary>
+    public async Task<string?> MainFile()
+    {
+        var me = current;
+        for (int i = 0; i < 60 && current == me; i++)
+        {
+            if (session is { } s && await Task.Run(() => s.MainFile) is { Length: > 0 } file) return file;
+            await Task.Delay(50);
+        }
+        return null;
+    }
+
     /// <summary>Asks something about the paused program. Cancelled if it moves on first.</summary>
-    public async Task<T> Ask<T>(Func<DotNetSession, T> question)
+    public async Task<T> Ask<T>(Func<LiveSession, T> question)
     {
         var me = current;
         await gate.WaitAsync();
@@ -202,7 +225,7 @@ sealed class Debugger
         await Task.Run(() => Close(s, p));
     }
 
-    static void Close(DotNetSession? s, TargetPipes? p) { s?.Dispose(); p?.Dispose(); }
+    static void Close(LiveSession? s, TargetPipes? p) { s?.Dispose(); p?.Dispose(); }
 
     /// <summary>Ends the program right away, when Cilantro closes. Can be called from any thread.</summary>
     public void End() => Close(Interlocked.Exchange(ref session, null), Interlocked.Exchange(ref pipes, null));
@@ -243,16 +266,11 @@ sealed class Debugger
     async Task<bool> Insert(Breakpoint b, bool once = false)
     {
         if (session is not { } s || !b.IsEnabled) return false;
-        var copy = s.Copies.FirstOrDefault(c => FileOf(c) == b.Module.Path);
-        if (copy is null) return false;
-        var made = await Task.Run(() => s.Break(copy, b.Method, b.Start, b.End, b.Condition));
-        if (made is null || s != session) return made is not null;
-        if (once) this.once = made.Number;
-        else if (Breakpoints.Contains(b) && b.IsEnabled) b.Number = made.Number;
-        else await Task.Run(() => s.Delete(made.Number)); // removed in the meantime
+        var made = await Task.Run(() => s.Break(b.Module.Path, b.Method, b.Start, b.End, b.Condition));
+        if (made is not int number || s != session) return made is not null;
+        if (once) this.once = number;
+        else if (Breakpoints.Contains(b) && b.IsEnabled) b.Number = number;
+        else await Task.Run(() => s.Delete(number)); // removed in the meantime
         return true;
     }
-
-    /// <summary>The original file a copy was made from.</summary>
-    public string FileOf(DebugCopy copy) => Path.Combine(folder, copy.Name + ".dll");
 }

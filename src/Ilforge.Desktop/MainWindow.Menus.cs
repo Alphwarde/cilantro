@@ -56,12 +56,14 @@ public sealed partial class MainWindow
         Command One(string text, Func<Place, Task> action, Func<Entry, bool> when, string keys = "") => new(text, () => action(at()!), () => E() is { } e && when(e), keys);
         return
         [
-            One("Edit method in C#...", EditMethod, e => e.Kind == "method", "Ctrl+E"),
+            One("Edit method in C#...", EditCSharp, e => e.Kind == "method", "Ctrl+E"),
+            One("Edit type in C#...", EditCSharp, e => e.IsType && e.Kind != "delegate", "Ctrl+E"),
+            One("Edit its type in C#...", EditCSharp, e => e.IsCode && !e.IsType && e.Kind != "method", "Ctrl+E"),
             One("Edit method in IL...", EditBody, e => e.Kind == "method", "Ctrl+Shift+E"),
             One("Properties...", EditProperties, e => e.IsCode || e.Kind == "module", "Alt+Enter"),
             One("Rename...", Rename, e => e.IsCode, "F2"),
             One("Attributes...", EditAttributes, e => e.IsCode || e.Kind == "module"),
-            One("Add members...", AddMembers, e => e.IsType && e.Kind is not ("enum" or "delegate")),
+            One("Add members...", AddMembers, e => e.IsType && e.Kind != "delegate"),
             One("Replace with a file...", PickReplacement, e => e.Kind == "resource"),
             One("Delete", Delete, e => e.IsCode || e.Kind == "resource", "Delete"),
         ];
@@ -104,12 +106,13 @@ public sealed partial class MainWindow
             new(() => tab.Current?.Module.Engine.RedoName is { } n ? $"Redo: {n}" : "Redo", () => Undo(true), () => tab.Current?.Module.Engine.RedoName is not null, "Ctrl+Y"), null,
             .. Editing(Current), null,
             new("Add types...", () => AddTypes(Here(), null), Any), new("Add resource...", () => PickNewResource(Here()), Any), null,
-            new("Edit bytes...", EditBytes, () => Hex.IsVisible && Hex.SelectedItem is not null),
+            new("Edit bytes...", EditBytes, () => Hex.IsVisible && Hex.SelectedItem is not null), null,
+            new("C# script...", () => Do(OpenScripts), null, "Ctrl+Alt+S"),
         ]);
         Command Theme(string text, string name) => new(() => preferences.Theme == name ? "✓ " + text : text, () => Do(() => { SetTheme(name); preferences.Save(); }));
         Top("_View",
         [
-            new("C#", () => Do(() => CSharpTab.IsChecked = true)), new("IL", () => Do(() => ILTab.IsChecked = true)), new("Hex", () => Do(() => HexTab.IsChecked = true)), null,
+            new("C#", () => Do(() => CSharpTab.IsChecked = true)), new("Visual Basic", () => Do(() => BasicTab.IsChecked = true)), new("IL", () => Do(() => ILTab.IsChecked = true)), new("Hex", () => Do(() => HexTab.IsChecked = true)), null,
             new("Decompiler options...", PickOptions), null, Theme("System colors", ""), Theme("Light", "Light"), Theme("Dark", "Dark"),
         ]);
         Top("_Go",
@@ -123,10 +126,10 @@ public sealed partial class MainWindow
         bool On() => debugger.State != RunState.Off;
         Top("_Debug",
         [
-            new("Start...", StartDebugging, () => !On() && Any(), "F5"), new("Continue", debugger.Continue, Paused, "F5"), new("Pause", debugger.Pause, () => debugger.State == RunState.Running, "F6"),
-            new("Stop", StopDebugging, On, "Shift+F5"), new("Restart", Restart, On, "Ctrl+Shift+F5"), null,
+            new("Start...", StartDebugging, () => !On() && Any(), "F5"), new("Attach to a running program...", PickAttach, () => !On(), "Ctrl+Alt+P"), new("Connect to Mono or Unity...", PickConnect, () => !On(), "Ctrl+Alt+Shift+P"), new("Continue", debugger.Continue, Paused, "F5"), new("Pause", debugger.Pause, () => debugger.State == RunState.Running, "F6"),
+            new("Stop", StopDebugging, On, "Shift+F5"), new("Restart", Restart, () => On() && !debugger.IsAttached, "Ctrl+Shift+F5"), null,
             new("Step over", () => debugger.Take(Debug.Step.Over), Paused, "F10"), new("Step into", () => debugger.Take(Debug.Step.Into), Paused, "F11"),
-            new("Step out", () => debugger.Take(Debug.Step.Out), Paused, "Shift+F11"), new("Run to cursor", RunToCursor, Paused, "Ctrl+F10"), null,
+            new("Step out", () => debugger.Take(Debug.Step.Out), Paused, "Shift+F11"), new("Run to cursor", RunToCursor, Paused, "Ctrl+F10"), new("Set next statement", SetNext, Paused, "Ctrl+Shift+F10"), null,
             new("Set or remove breakpoint", ToggleBreakpoint, null, "F9"), new("Remove all breakpoints", RemoveBreakpoints, () => debugger.Breakpoints.Count > 0),
             new("Show the debugging panel", () => Do(() => ShowDebugPanel(!DebugPanel.IsVisible))),
         ]);

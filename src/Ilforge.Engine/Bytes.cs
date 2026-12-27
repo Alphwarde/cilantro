@@ -29,7 +29,7 @@ public sealed partial class Module
 
     byte[] CurrentBytes(dnlib.DotNet.Writer.EventHandler2<dnlib.DotNet.Writer.ModuleWriterEventArgs>? watch = null)
     {
-        if (done.Count == baked) return original;
+        if (StepsDone == baked) return original;
         if (patched is not null && watch is null) return patched;
         var ms = new MemoryStream();
         SaveKeepingTokens(module, ms, watch);
@@ -56,7 +56,7 @@ public sealed partial class Module
                 for (int i = 0; i < changed.Resources.Count; i++) resourceIds[changed.Resources[i]] = resourceIds[module.Resources[i]];
             // From here on this is the file, so it can be written byte by byte. Undoing goes back to the module before.
             var (oldModule, oldOriginal, oldBaked, oldAdded) = (module, original, baked, added);
-            int position = done.Count + 1;
+            int position = StepsDone + 1;
             void Use(ModuleDefMD m, byte[] o, int b, Dictionary<uint, IMDTokenProvider> a)
             {
                 (module, original, baked, added) = (m, o, b, a);

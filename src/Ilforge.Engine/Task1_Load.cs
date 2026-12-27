@@ -33,7 +33,7 @@ public ModuleInfo Info => new(module.Name,module.RuntimeVersion,module.Machine.T
 MethodDef Method(uint token) => Resolve(token) as MethodDef
 ?? throw new ArgumentException($"No method 0x{token:X8}");
 
-public void Save(Stream output){ lock(gate) { if (done.Count == baked) output.Write(original); else Write(output); } }
+public void Save(Stream output){ lock(gate) { if (StepsDone == baked) output.Write(original); else Write(output); } }
 
 public IReadOnlyList<TypeNode>
 GetTypes(){ lock(gate) return module.Types.Select(ToNode).ToList(); }

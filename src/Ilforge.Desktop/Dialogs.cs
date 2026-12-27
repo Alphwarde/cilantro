@@ -1,11 +1,14 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using AvaloniaEdit;
 using Ilforge.Core;
+using Ilforge.Live;
 
 namespace Ilforge.Desktop;
 
@@ -63,6 +66,77 @@ static class Dialogs
             ? new(arguments.Text?.Trim() ?? "", atStart.IsChecked == true, exceptions.IsChecked == true, names.Text?.Trim() ?? "") : null;
     }
 
+    /// <summary>The .NET programs that run now, to attach to one of them.</summary>
+    public static async Task<(RunningProgram Program, StartOptions Options)?> PickProgram(Window owner)
+    {
+        var list = new ListBox { Height = 260, BorderThickness = new(1) };
+        list[!TemplatedControl.BorderBrushProperty] = owner.GetResourceObservable("Line").ToBinding();
+        list.ItemTemplate = new FuncDataTemplate<RunningProgram>((p, _) => p is null ? null : new StackPanel
+        {
+            Children =
+            {
+                new TextBlock { Text = $"{p.Name}  ({p.Id}){(p.Port is null ? "" : "  Mono")}" },
+                new TextBlock { Text = p.Command, Classes = { "dim" }, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis },
+            },
+        });
+        async Task Fill()
+        {
+            var found = await Task.Run(RunningProgram.List);
+            list.ItemsSource = found;
+            list.SelectedIndex = found.Count > 0 ? 0 : -1;
+        }
+        await Fill();
+        var refresh = new Button { Content = "Look again" };
+        refresh.Click += async (_, _) => await Fill();
+        var now = new CheckBox { Content = "Pause it right away" };
+        var exceptions = new CheckBox { Content = "Stop when an exception is thrown, even a handled one" };
+        var names = new TextBox { PlaceholderText = "All, or full names like System.FormatException" };
+        names[!InputElement.IsEnabledProperty] = exceptions[!CheckBox.IsCheckedProperty];
+        var panel = new StackPanel
+        {
+            Spacing = 6, Width = 560,
+            Children = { new TextBlock { Text = "Running .NET programs. The program goes on when you stop debugging.", TextWrapping = TextWrapping.Wrap }, list, refresh, now, exceptions, names },
+        };
+        RunningProgram? picked = null;
+        return await Show(owner, "Attach", panel, "Attach", list, () => Task.FromResult((picked = list.SelectedItem as RunningProgram) is null ? "Select a program first." : ""))
+            ? (picked!, new("", now.IsChecked == true, exceptions.IsChecked == true, names.Text?.Trim() ?? "")) : null;
+    }
+
+    /// <summary>Where a Mono program waits for a debugger.</summary>
+    public static async Task<(string Host, int Port, StartOptions Options)?> PickAddress(Window owner)
+    {
+        var address = new TextBox { Text = "127.0.0.1:55555" };
+        var now = new CheckBox { Content = "Pause it right away" };
+        var exceptions = new CheckBox { Content = "Stop when an exception is thrown, even a handled one" };
+        var names = new TextBox { PlaceholderText = "All, or full names like System.FormatException" };
+        names[!InputElement.IsEnabledProperty] = exceptions[!CheckBox.IsCheckedProperty];
+        var panel = new StackPanel
+        {
+            Spacing = 6, Width = 560,
+            Children =
+            {
+                new TextBlock { Text = "Address and port" }, address,
+                new SelectableTextBlock
+                {
+                    Text = "Start a Mono program so that it waits there:\nmono --debug --debugger-agent=transport=dt_socket,server=y,address=127.0.0.1:55555 program.exe\n\nUnity games have to be development builds with script debugging. They write their port, 56000 or more, into their log. The Unity editor uses 56000 + its process id % 1000.",
+                    Classes = { "dim" }, TextWrapping = TextWrapping.Wrap,
+                },
+                now, exceptions, names,
+            },
+        };
+        (string Host, int Port) found = ("", 0);
+        string Check()
+        {
+            var text = address.Text?.Trim() ?? "";
+            int colon = text.LastIndexOf(':');
+            if (!int.TryParse(text[(colon + 1)..], out int port) || port is < 1 or > 65535) return "Write it like 127.0.0.1:55555.";
+            found = (colon <= 0 ? "127.0.0.1" : text[..colon].Trim('[', ']')!, port);
+            return "";
+        }
+        return await Show(owner, "Connect to Mono or Unity", panel, "Connect", address, () => Task.FromResult(Check()))
+            ? (found.Host, found.Port, new("", now.IsChecked == true, exceptions.IsChecked == true, names.Text?.Trim() ?? "")) : null;
+    }
+
     /// <summary>A form made from what can be set. The action gets only what was changed.</summary>
     public static Task<bool> Properties(Window owner, string title, IReadOnlyList<Setting> settings, Func<Dictionary<string, string>, Task> apply)
     {
@@ -99,11 +173,11 @@ static class Dialogs
         EditCode(owner, "Edit method", signature, body, note, "Compile", compile);
 
     /// <summary>A small code editor. The action returns what is wrong, or nothing.</summary>
-    public static Task<bool> EditCode(Window owner, string title, string signature, string body, string note, string yes, Func<string, Task<IReadOnlyList<string>>> compile)
+    public static Task<bool> EditCode(Window owner, string title, string signature, string body, string note, string yes, Func<string, Task<IReadOnlyList<string>>> compile, double height = 340, string find = "")
     {
         var editor = new TextEditor
         {
-            Text = body, ShowLineNumbers = true, FontSize = 13, Height = 340, MinWidth = 720,
+            Text = body, ShowLineNumbers = true, FontSize = 13, Height = Math.Min(height, Math.Max(200, owner.Bounds.Height - 160)), MinWidth = 720,
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
             BorderThickness = new Thickness(1),
         };
@@ -114,6 +188,11 @@ static class Dialogs
         colors.Read(body);
         editor.TextArea.TextView.LineTransformers.Add(colors);
         editor.TextChanged += (_, _) => { colors.Read(editor.Text); editor.TextArea.TextView.Redraw(); };
+        if (find != "" && System.Text.RegularExpressions.Regex.Match(body, $@"\b{System.Text.RegularExpressions.Regex.Escape(find)}\b(?=\s*([;=({{,]|$))") is { Success: true } m)
+        {
+            editor.CaretOffset = m.Index;
+            editor.TextArea.AttachedToVisualTree += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(() => editor.ScrollTo(editor.TextArea.Caret.Line, 1), Avalonia.Threading.DispatcherPriority.Loaded);
+        }
         var panel = new DockPanel { Children = { Docked(new TextBlock { Text = signature, TextWrapping = TextWrapping.Wrap, MaxWidth = 720, HorizontalAlignment = HorizontalAlignment.Left, Classes = { "dim", "mono" }, Margin = new(0, 0, 0, 6) }), editor } };
         return Show(owner, title, panel, yes, editor.TextArea,
             async () => string.Join("\n", await compile(editor.Text)), note, resizable: true);

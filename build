@@ -84,9 +84,9 @@ case "$rid" in
 esac
 net="$HOME/.local/share/coriander/netcoredbg"
 if [ -z "$file" ]; then
-  say "There is no ready-made netcoredbg for this system, so .NET programs can not be debugged here."
+  say "There is no ready-made netcoredbg for this system, so coriander can not debug .NET programs here."
 elif [ "$(cat "$net/version" 2>/dev/null)" != "$version" ]; then
-  say "Downloading netcoredbg, for debugging .NET programs..."
+  say "Downloading netcoredbg, with which coriander debugs .NET programs..."
   work=$(mktemp -d)
   fetch "https://github.com/Samsung/netcoredbg/releases/download/$version/$file" "$work/$file"
   echo "$sum  $work/$file" | sha256sum -c --quiet - || fail "The netcoredbg download is damaged. Nothing was installed from it."

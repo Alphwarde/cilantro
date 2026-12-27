@@ -6,6 +6,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Ilforge.Core;
 using Ilforge.Debug;
+using Ilforge.Live;
 
 namespace Ilforge.Desktop;
 
@@ -22,7 +23,7 @@ public sealed partial class MainWindow
     readonly HashSet<string> opened = [];            // variables, by path
     readonly Dictionary<string, string> before = []; // their values at the stop before this one
     (OpenModule Module, SourceCode Code)? source;    // what the C# view shows
-    (string Path, StartOptions Options)? started;
+    (string Path, StartOptions Options)? started; // null while attached
     FrameRow? frame;                                 // the one being looked at
     bool filling;                                    // the code is changing a selection, not the user
 
@@ -104,7 +105,10 @@ public sealed partial class MainWindow
         (Key.F5, KeyModifiers.Shift) => StopDebugging,
         (Key.F5, KeyModifiers.Control | KeyModifiers.Shift) => Restart,
         (Key.F6, KeyModifiers.None) => debugger.Pause,
+        (Key.P, KeyModifiers.Control | KeyModifiers.Alt) => PickAttach,
+        (Key.P, KeyModifiers.Control | KeyModifiers.Alt | KeyModifiers.Shift) => PickConnect,
         (Key.F9, KeyModifiers.None) => ToggleBreakpoint,
+        (Key.F10, KeyModifiers.Control | KeyModifiers.Shift) => SetNext,
         (Key.F10, KeyModifiers.None) => () => debugger.Take(Debug.Step.Over),
         (Key.F11, KeyModifiers.None) => () => debugger.Take(Debug.Step.Into),
         (Key.F11, KeyModifiers.Shift) => () => debugger.Take(Debug.Step.Out),
@@ -114,7 +118,7 @@ public sealed partial class MainWindow
     async Task StartDebugging()
     {
         if (debugger.State != RunState.Off || tab.Current is null) return;
-        if (!OperatingSystem.IsLinux()) throw new DebuggerException("Debugging needs Linux for now.");
+        if (!OperatingSystem.IsLinux()) throw new DebuggerException("Starting programs needs Linux for now. Start it yourself, then use Attach in the Debug menu.");
         var program = Program();
         var last = started is { } s && s.Path == program ? s.Options : new("", !debugger.Breakpoints.Any(), false);
         if (await Dialogs.StartProgram(this, Path.GetFileName(program), last) is { } options) await Start(program, options);
@@ -123,8 +127,8 @@ public sealed partial class MainWindow
     /// <summary>The file on screen if it can run, or else the one that ran last, or the only open one that can.</summary>
     string Program()
     {
-        if (DotNetSession.FindDll(tab.Current!.Module.Path) is { } here) return here;
-        return modules.Select(m => DotNetSession.FindDll(m.Path)).OfType<string>().Distinct().ToList() switch
+        if (ProgramFiles.FindDll(tab.Current!.Module.Path) is { } here) return here;
+        return modules.Select(m => ProgramFiles.FindDll(m.Path)).OfType<string>().Distinct().ToList() switch
         {
             [var only] => only,
             var several when started is { } s && several.Contains(s.Path) => s.Path,
@@ -144,12 +148,59 @@ public sealed partial class MainWindow
         await debugger.Start(program, options, [.. modules.Select(m => m.Path)]);
     }
 
+    async Task PickAttach()
+    {
+        if (debugger.State != RunState.Off) throw new DebuggerException("Stop debugging the other program first.");
+        if (await Dialogs.PickProgram(this) is not { } picked) return;
+        var program = picked.Program;
+        await Follow(program.File, picked.Options, (wanted, say) => program.Port is { } port ? MonoSession.Connect("127.0.0.1", port, wanted, OpenFile, say) : ClrSession.Attach(program.Id, wanted, say));
+    }
+
+    /// <summary>For Mono programs and Unity games that wait for a debugger, also on another computer.</summary>
+    async Task PickConnect()
+    {
+        if (debugger.State != RunState.Off) throw new DebuggerException("Stop debugging the other program first.");
+        if (await Dialogs.PickAddress(this) is not { } picked) return;
+        await Follow(null, picked.Options, (wanted, say) => MonoSession.Connect(picked.Host, picked.Port, wanted, OpenFile, say));
+    }
+
+    /// <summary>A program that runs from somewhere else is shown with the file of the same name that is open here.</summary>
+    string? OpenFile(string name) => modules.ToArray().FirstOrDefault(m => Path.GetFileName(m.Path).Equals(name, StringComparison.OrdinalIgnoreCase))?.Path;
+
+    async Task Follow(string? known, StartOptions options, Func<Func<string, bool>, Action<string>, LiveSession> make)
+    {
+        started = null;
+        before.Clear();
+        ClearStop();
+        Output.Text = "What it prints stays where\nit was started.\n";
+        if (known is { } file && File.Exists(file)) await Go(new(await AddFile(file), OpenModule.ModuleToken));
+        foreach (var m in modules.Where(m => m.Patched)) Say($"{Path.GetFileName(m.Path)} has changes that the running program doesn't have, so its code can't be followed.");
+        ShowDebugPanel(true);
+        // The code of files that are open can be followed, also of those that are opened later
+        bool Wanted(string path) => modules.ToArray().Any(m => !m.Patched && m.Path == path);
+        var running = debugger.Attach(options, say => make(Wanted, say));
+        if (known is null && await debugger.MainFile() is { } main) await Go(new(await AddFile(main), OpenModule.ModuleToken));
+        await running;
+    }
+
     async Task StopDebugging()
     {
         if (debugger.State == RunState.Off) return;
+        bool attached = debugger.IsAttached;
         ClearStop();
         await debugger.Stop();
-        Say("Stopped the program");
+        Say(attached ? "Let go of the program. It runs on" : "Stopped the program");
+    }
+
+    /// <summary>Goes on from the line under the caret, without running what is between.</summary>
+    internal async Task SetNext()
+    {
+        if (debugger.State != RunState.Paused) return;
+        var to = Code.IsVisible ? await PlaceAt(Code.TextArea.Caret.Line) : IL.IsVisible && IL.SelectedItem is ILRow row ? await PlaceAt(row) : null;
+        if (to is null) return;
+        await debugger.Ask(s => { s.SetNext(to.Module.Path, to.Method, to.Start, to.End); return true; });
+        await ShowThread(null);
+        Say("The program goes on from here");
     }
 
     Task Restart() => debugger.State != RunState.Off && started is { } s ? Start(s.Path, s.Options) : Task.CompletedTask;
@@ -167,7 +218,8 @@ public sealed partial class MainWindow
         DebugBar.IsVisible = state != RunState.Off;
         PauseButton.IsEnabled = state == RunState.Running;
         ContinueButton.IsEnabled = OverButton.IsEnabled = IntoButton.IsEnabled = OutButton.IsEnabled = state == RunState.Paused;
-        InputBox.IsEnabled = state is RunState.Running or RunState.Paused;
+        RestartButton.IsEnabled = !debugger.IsAttached;
+        InputBox.IsEnabled = state is RunState.Running or RunState.Paused && debugger.HasInput;
         BreakpointList.ItemsSource = debugger.Breakpoints.ToList();
         if (state is not (RunState.Starting or RunState.Running)) return;
         DebugStatus.Text = state == RunState.Starting ? "Starting..." : "Running";
@@ -208,7 +260,7 @@ public sealed partial class MainWindow
         if (stop.Exited)
         {
             ClearStop();
-            Say($"The program finished with exit code {(d.Get("exit-code") is { Length: > 0 } code ? code : "0")}");
+            Say("The program finished" + (d.Get("exit-code") is { Length: > 0 } code ? $" with exit code {code}" : ""));
             return;
         }
         bool exception = stop.Reason == "exception-received";
@@ -217,6 +269,7 @@ public sealed partial class MainWindow
             "exception-received" => $"{(d.Get("exception-stage") == "unhandled" ? "Unhandled " : "")}{d.Get("exception-name")}: {d.Get("exception")}".ReplaceLineEndings(" "),
             "breakpoint-hit" => "Stopped at a breakpoint",
             "entry-point-hit" => "Stopped at the first line",
+            "break-statement" => "The program asked to stop here",
             _ => "Paused",
         };
         DebugStatus.Classes.Set("error", exception);
@@ -231,7 +284,7 @@ public sealed partial class MainWindow
         var (frames, threads, files) = await debugger.Ask(s =>
         {
             if (id is not null) s.SelectThread(id);
-            return (s.Frames(200).Select(f => new FrameRow(f, s.CopyOf(f) is not null && f.Line > 0)).ToList(), s.Threads().Select(t => new ThreadRow(t)).ToList(), s.Loaded().Select(f => new FileRow(f)).ToList());
+            return (s.Frames(200).Select(f => new FrameRow(f, f.Line > 0)).ToList(), s.Threads().Select(t => new ThreadRow(t)).ToList(), s.Loaded().Select(f => new FileRow(f)).ToList());
         });
         filling = true;
         Threads.ItemsSource = threads;
@@ -249,8 +302,7 @@ public sealed partial class MainWindow
         frame = f;
         if (f.HasCode)
         {
-            var path = await debugger.Ask(s => s.CopyOf(f.Frame) is { } copy ? debugger.FileOf(copy) : null);
-            if (frame != f || path is null) return;
+            if (f.Frame.Path is not { } path) return;
             await AddFile(path); // which may be a library that wasn't open yet
             if (frame != f || modules.FirstOrDefault(m => m.Path == path) is not { } module) return;
             await ShowCode(module, f.Frame.Token, f.Frame.ILOffset);
@@ -263,7 +315,7 @@ public sealed partial class MainWindow
     async Task ShowCode(OpenModule module, uint method, int offset)
     {
         bool il = tab.View == View.IL;
-        if (tab.View == View.Hex) SetView(View.CSharp);
+        if (tab.View is View.Hex or View.VisualBasic) SetView(View.CSharp);
         // A type that is on screen can contain the method, and then nothing has to move
         bool here = tab.Current?.Module == module && (il ? tab.Current.Token == method && IL.IsVisible : Code.IsVisible && source is { } s && s.Module == module && s.Code.Points.Any(p => p.Method == method));
         if (!here) await Go(new(module, il ? method : await Task.Run(() => module.Engine.GetOwner(method))));
@@ -307,7 +359,7 @@ public sealed partial class MainWindow
     void ShowMarks()
     {
         var at = frame is { HasCode: true } f ? f.Frame : null;
-        var stopped = at is null ? null : modules.FirstOrDefault(m => Path.GetFileNameWithoutExtension(m.Path) == at.Module && Path.GetDirectoryName(m.Path) == Path.GetDirectoryName(started?.Path));
+        var stopped = at is null ? null : modules.FirstOrDefault(m => m.Path == at.Path);
         marks.Breakpoints.Clear();
         marks.Breakpoints.UnionWith(debugger.Breakpoints.Select(b => LineOf(b.Module, b.Method, b.Start)));
         marks.Off.Clear();
@@ -452,7 +504,7 @@ public sealed partial class MainWindow
         foreach (var r in rows) before[$"{function} {r.Path}"] = r.Value;
     }
 
-    static List<ValueRow> Parts(DotNetSession s, ValueRow row)
+    static List<ValueRow> Parts(LiveSession s, ValueRow row)
     {
         var parts = s.Inside(row.Inside!.Id, 0, MostParts).Select((p, i) => new ValueRow($"{row.Path}/{p.Name}", p.Name, p.Value, p.Type, row.Depth + 1, p, null, false)).ToList();
         if (row.Inside.Parts > parts.Count && parts.Count >= MostParts) parts.Add(new($"{row.Path}/...", $"{row.Inside.Parts - parts.Count} more", "", "", row.Depth + 1, null, null, false));

@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Ilforge.Live/Ilforge.Live.csproj" />
+    <ProjectReference Include="../../samples/CrackMe/CrackMe.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../samples/Ticker/Ticker.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../samples/WithLibrary/App/App.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="ClrDebug" Version="0.4.2" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
+    <PackageReference Include="Microsoft.Diagnostics.DbgShim" Version="9.0.661903" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Ilforge.Debug/Ilforge.Debug.csproj" />
+  </ItemGroup>
+</Project>

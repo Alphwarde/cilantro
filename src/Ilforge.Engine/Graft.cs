@@ -15,7 +15,6 @@ public sealed partial class Module
         readonly Module home;
         readonly ModuleDefMD module, copy;
         readonly MethodDef? target, source;
-        readonly bool chained;
         readonly TypeDef? host, patch;
         readonly FrameworkReferences references;
         readonly bool usesBase;
@@ -28,12 +27,14 @@ public sealed partial class Module
         readonly Queue<Action> pending = new();  // bodies and attributes, once all the shells exist
         readonly List<Step> commit = [];
         readonly Dictionary<PropertyDef, PropertyDef> properties = [];
+        readonly Dictionary<EventDef, EventDef> events = [];
         readonly List<IMDTokenProvider> created = [];
 
-        public Graft(Module home, ModuleDefMD copy, ModuleDefMD compiled, MethodDef target, string name,
-            FrameworkReferences references, bool usesBase, bool chained) : this(home, copy, compiled, target.DeclaringType, name[name.LastIndexOf("__p", StringComparison.Ordinal)..], references, usesBase)
+        /// <param name="name">What the method is called in the patch class.</param>
+        public Graft(Module home, ModuleDefMD copy, ModuleDefMD compiled, MethodDef target, string name, string suffix, FrameworkReferences references, bool usesBase)
+            : this(home, copy, compiled, target.DeclaringType, suffix, references, usesBase)
         {
-            (this.target, this.chained) = (target, chained);
+            this.target = target;
             source = patch!.Methods.Single(m => m.Name == name);
             methods[source] = target;
         }
@@ -47,6 +48,7 @@ public sealed partial class Module
             if (host is null) return;
             patch = compiled.Types.Single(t => t.Name.String.Split('`')[0] == PatchClass);
             types[patch] = host;
+            nullable = NullableIn(module);
         }
 
         /// <summary>Whole types, with everything in them.</summary>
@@ -62,15 +64,56 @@ public sealed partial class Module
             foreach (var n in t.NestedTypes.Where(n => !n.Name.StartsWith("<"))) CopyWhole(n);
         }
 
-        /// <summary>Everything the patch class declares goes to the type it stands for.</summary>
-        public void AddMembers()
+        /// <summary>What the patch type declares, by its number.</summary>
+        public Dictionary<int, IMemberDef> Marked()
         {
-            foreach (var t in patch!.NestedTypes.Where(t => !t.Name.StartsWith("<"))) CopyWhole(t);
-            foreach (var f in patch.Fields) CopyField(f);
-            foreach (var m in patch.Methods.Where(m => !(m.IsInstanceConstructor && IsMarker(m.MethodSig)))) CopyMethod(m);
-            foreach (var p in patch.Properties) { var made = MakeProperty(p); commit.Add(Add(host!.Properties, made)); }
-            foreach (var e in patch.Events) { var made = MakeEvent(e); commit.Add(Add(host!.Events, made)); }
-            Finish();
+            var found = new Dictionary<int, IMemberDef>();
+            void Look(TypeDef t)
+            {
+                foreach (var m in t.Methods.Concat<IMemberDef>(t.Fields).Concat(t.Properties).Concat(t.Events).Concat(t.NestedTypes))
+                    if (((IHasCustomAttribute)m).CustomAttributes.FirstOrDefault(IsMark) is { } mark) found[(int)mark.ConstructorArguments[0].Value] = m;
+                foreach (var n in t.NestedTypes) Look(n);
+            }
+            Look(patch!);
+            return found;
+        }
+
+        static bool IsMark(CustomAttribute a) => a.AttributeType.Name == MarkName;
+
+        /// <summary>The copy of something the compiler made. It goes to the type that the patch class stands for.</summary>
+        public IMemberDef Copy(IMemberDef compiled)
+        {
+            switch (compiled)
+            {
+                case TypeDef t: CopyWhole(t); return types[t];
+                case MethodDef m: return CopyMethod(m);
+                case FieldDef f: return CopyField(f);
+                case PropertyDef p:
+                    if (properties.TryGetValue(p, out var had)) return had;
+                    var property = MakeProperty(p);
+                    if (p.DeclaringType == patch) commit.Add(Add(host!.Properties, property));
+                    return property;
+                case EventDef e:
+                    if (events.TryGetValue(e, out var there)) return there;
+                    var made = MakeEvent(e);
+                    if (e.DeclaringType == patch) commit.Add(Add(host!.Events, made));
+                    return made;
+                default: throw new ArgumentException(compiled.Name);
+            }
+        }
+
+        /// <summary>The same, but not made part of the type, to take over parts of it.</summary>
+        public MethodDef Draft(MethodDef m) => MakeMethod(m);
+        public FieldDef Draft(FieldDef f) => MakeField(f);
+
+        /// <summary>Code that uses the one means the other.</summary>
+        public void Means(FieldDef compiled, FieldDef real) => fields[compiled] = real;
+
+        public TypeSig Import(TypeSig sig) => importer.Import(sig);
+        public TypeDef Patch => patch!;
+        public void Attributes(IEnumerable<CustomAttribute> from, TypeDef to)
+        {
+            foreach (var a in from.ToList()) commit.Add(Add(to.CustomAttributes, CopyAttribute(a)));
         }
 
         public List<CustomAttribute> Attributes(IHasCustomAttribute from)
@@ -80,28 +123,34 @@ public sealed partial class Module
             return list;
         }
 
-        void Finish()
+        public void Finish()
         {
             while (pending.TryDequeue(out var work)) work();
             foreach (var item in created) module.UpdateRowId(item);
         }
 
+        /// <summary>Marks something of the module, unless it already is.</summary>
+        public void Mark(IHasCustomAttribute owner, Func<CustomAttribute> mark, string name)
+        {
+            if (!owner.CustomAttributes.IsDefined(name) && marks.Add((owner, name))) commit.Add(Add(owner.CustomAttributes, mark()));
+        }
+        readonly HashSet<(IHasCustomAttribute, string)> marks = [];
+
         /// <summary>What has to be done for the copies to be part of the module.</summary>
         public IEnumerable<Step> Steps => commit;
         public IReadOnlyList<IMDTokenProvider> Created => created;
 
-        public void ReplaceBody()
+        /// <summary>The compiled code, and the attributes that say how it was made.</summary>
+        public (CilBody Body, List<CustomAttribute> Machine) Body()
         {
             var body = CopyBody(source!, target!);
-            if (target!.IsInstanceConstructor && (!target.DeclaringType.IsValueType || chained)) body = KeepBaseCall(body);
-            var stateMachine = source!.CustomAttributes.Where(IsStateMachine).Select(CopyAttribute).ToList();
+            var machine = source!.CustomAttributes.Where(IsStateMachine).Select(CopyAttribute).ToList();
             Finish();
-            commit.Add(Fill(target.CustomAttributes, [.. target.CustomAttributes.Where(a => !IsStateMachine(a)), .. stateMachine]));
-            commit.Add(Set(() => target.Body, b => target.Body = b, body));
-
-            static bool IsStateMachine(CustomAttribute a) =>
-                a.TypeFullName.StartsWith("System.Runtime.CompilerServices.") && a.TypeFullName.EndsWith("StateMachineAttribute");
+            return (body, machine);
         }
+
+        public static bool IsStateMachine(CustomAttribute a) =>
+            a.TypeFullName.StartsWith("System.Runtime.CompilerServices.") && a.TypeFullName.EndsWith("StateMachineAttribute");
 
         // ---------- what things are called in the real module ----------
 
@@ -192,6 +241,7 @@ public sealed partial class Module
             foreach (var m in p.GetMethods) made.GetMethods.Add(CopyMethod(m));
             foreach (var m in p.SetMethods) made.SetMethods.Add(CopyMethod(m));
             created.Add(made);
+            properties[p] = made;
             pending.Enqueue(() => CopyAttributes(p, made));
             return made;
         }
@@ -202,6 +252,7 @@ public sealed partial class Module
             if (e.AddMethod is { } a) made.AddMethod = CopyMethod(a);
             if (e.RemoveMethod is { } r) made.RemoveMethod = CopyMethod(r);
             created.Add(made);
+            events[e] = made;
             pending.Enqueue(() => CopyAttributes(e, made));
             return made;
         }
@@ -260,7 +311,13 @@ public sealed partial class Module
                 CopyAttributes(m, copy);
                 foreach (var o in m.Overrides)
                     copy.Overrides.Add(new MethodOverride(copy, (IMethodDefOrRef)ImportMethod(o.MethodDeclaration)));
-                if (m.Body is not null) copy.Body = CopyBody(m, copy);
+                if (m.DeclaringType == patch && m.IsInstanceConstructor) // calls the stand-in's own constructor. The real code comes later
+                {
+                    copy.Body = new CilBody();
+                    copy.Body.Instructions.Add(OpCodes.Ldnull.ToInstruction());
+                    copy.Body.Instructions.Add(OpCodes.Throw.ToInstruction());
+                }
+                else if (m.Body is not null) copy.Body = CopyBody(m, copy);
             });
             return copy;
         }
@@ -282,7 +339,51 @@ public sealed partial class Module
         void CopyAttributes(IHasCustomAttribute from, IHasCustomAttribute to)
         {
             // Attributes the compiler embeds itself carry hints for other compilers. Leave them out.
-            foreach (var a in from.CustomAttributes.Where(a => !IsEmbedded(a))) to.CustomAttributes.Add(CopyAttribute(a));
+            foreach (var a in from.CustomAttributes.Where(a => !IsEmbedded(a) && !IsMark(a) && (nullable is null || !IsNullable(a)))) to.CustomAttributes.Add(CopyAttribute(a));
+            foreach (var a in Nullable(from)) to.CustomAttributes.Add(a);
+        }
+
+        // ---------- string or string? ----------
+        // Whether a reference can be null is in attributes. Most members have none and mean what their type says for all of
+        // them, so a member that moves to another type has to say what its first one did.
+
+        const string NullableName = "System.Runtime.CompilerServices.Nullable";
+        readonly ITypeDefOrRef? nullable;
+
+        public static bool IsNullable(CustomAttribute a) => a.TypeFullName is NullableName + "Attribute" or NullableName + "ContextAttribute";
+
+        /// <summary>The file's own attribute, if it says such things at all.</summary>
+        public static ITypeDefOrRef? NullableIn(ModuleDef module) => module.GetTypes().SelectMany(t => t.CustomAttributes.Concat(t.Methods.SelectMany(m => m.CustomAttributes)))
+            .FirstOrDefault(a => a.TypeFullName == NullableName + "ContextAttribute")?.AttributeType;
+
+        public List<CustomAttribute> Nullable(IHasCustomAttribute from)
+        {
+            if (nullable is null) return [];
+            var made = from.CustomAttributes.Where(IsNullable).Select(a => Make(a.TypeFullName, a.ConstructorArguments[0].Value is IList<CAArgument> list
+                ? new CAArgument(new SZArraySig(module.CorLibTypes.Byte), list.Select(x => new CAArgument(module.CorLibTypes.Byte, x.Value)).ToList())
+                : new CAArgument(module.CorLibTypes.Byte, a.ConstructorArguments[0].Value))).ToList();
+            if (from is not IMemberDef { DeclaringType: var owner } member || owner != patch || made.Any(a => from is not MethodDef and not TypeDef || a.TypeFullName.EndsWith("ContextAttribute"))) return made;
+            var (theirs, ours) = (Context(patch!), Context(host!));
+            var type = member switch { FieldDef f => f.FieldType, PropertyDef p => p.PropertySig.RetType, EventDef e => e.EventType.ToTypeSig(), _ => null };
+            if (theirs != ours && !(type is { IsValueType: true } and not GenericInstSig))
+                made.Add(Make(NullableName + (type is null ? "ContextAttribute" : "Attribute"), new CAArgument(module.CorLibTypes.Byte, theirs)));
+            return made;
+
+            static byte Context(TypeDef? t)
+            {
+                for (; t is not null; t = t.DeclaringType)
+                    if (t.CustomAttributes.Find(NullableName + "ContextAttribute") is { } a) return (byte)a.ConstructorArguments[0].Value;
+                return 0;
+            }
+            CustomAttribute Make(string name, CAArgument argument)
+            {
+                var signature = MethodSig.CreateInstance(module.CorLibTypes.Void, argument.Type);
+                var simple = name[(name.LastIndexOf('.') + 1)..];
+                ICustomAttributeType constructor = nullable is TypeDef d && module.Find(name, false) is { } own
+                    ? own.FindMethod(".ctor", signature) ?? throw new CompileException($"Can't find {name} in the module.")
+                    : new MemberRefUser(module, ".ctor", signature, new TypeRefUser(module, "System.Runtime.CompilerServices", simple, ((TypeRef)nullable).ResolutionScope));
+                return new CustomAttribute(constructor, [argument]);
+            }
         }
 
         static bool IsEmbedded(CustomAttribute a) => a.AttributeType is TypeDef t && t.CustomAttributes.IsDefined("Microsoft.CodeAnalysis.EmbeddedAttribute");
@@ -308,10 +409,10 @@ public sealed partial class Module
         CilBody CopyBody(MethodDef from, MethodDef to)
         {
             from.Body.SimplifyMacros(from.Parameters); // ldloc.0 becomes ldloc V_0, so locals can move
+            foreach (var ins in from.Body.Instructions) SetReadOnly(ins, from.Module);
             var body = new CilBody { InitLocals = from.Body.InitLocals };
             Append(from.Body, from.Body.Instructions, body, sig => importer.Import(sig), operand => operand switch
             {
-                MemberRef { IsMethodRef: true } marker when IsMarker(marker.MethodSig) => PatchClass,
                 Parameter p => to.Parameters[p.Index],
                 MethodSig s => importer.Import(s),
                 ITypeDefOrRef t => importer.Import(t),
@@ -320,21 +421,28 @@ public sealed partial class Module
                 IField f => ImportField(f),
                 _ => operand,
             });
-            if (from.DeclaringType == patch && from.IsInstanceConstructor) CallRealBase(body);
             if (usesBase) foreach (var ins in body.Instructions) AimAtBase(ins);
             body.OptimizeMacros();
             return body;
         }
 
-        static bool IsMarker(MethodSig sig) => sig.Params is [PtrSig { Next: PtrSig { Next: PtrSig { Next: PtrSig { Next: PtrSig } } } }];
-
-        /// <summary>A new constructor without `: this(...)` was compiled to call the marker. It has to call the base class.</summary>
-        void CallRealBase(CilBody body)
+        /// <summary>Constructors set properties that have no `set`, or only an `init`. See OpenCopy for the names.</summary>
+        void SetReadOnly(Instruction ins, ModuleDef compiled)
         {
-            int at = body.Instructions.ToList().FindIndex(i => i.Operand is PatchClass);
-            if (at < 0) return;
-            body.Instructions[at].Operand = new MemberRefUser(module, ".ctor", MethodSig.CreateInstance(module.CorLibTypes.Void), host!.BaseType);
-            while (body.Instructions[at - 1].OpCode.Code != Code.Ldarg) body.Instructions.RemoveAt(--at); // the null
+            if (ins.Operand is not MemberRef { IsMethodRef: true } r) return;
+            if (r.Name.StartsWith(SetName))
+            {
+                ins.OpCode = r.HasThis ? OpCodes.Stfld : OpCodes.Stsfld;
+                ins.Operand = new MemberRefUser(compiled, PatchSource.SpellBackingFields($"<{r.Name.String[SetName.Length..]}>k__BackingField"), new FieldSig(r.MethodSig.Params[0]), r.Class);
+            }
+            else if (r.Name.StartsWith(InitName))
+            {
+                var mark = ((CModReqdSig)host!.FindMethod("set_" + r.Name.String[InitName.Length..]).MethodSig.RetType).Modifier;
+                if (mark is TypeDef) mark = new TypeRefUser(compiled, mark.Namespace, mark.Name, new AssemblyRefUser(copy.Assembly));
+                var signature = r.MethodSig.Clone();
+                signature.RetType = new CModReqdSig(mark, signature.RetType);
+                ins.Operand = new MemberRefUser(compiled, "set_" + r.Name.String[InitName.Length..], signature, r.Class);
+            }
         }
 
         /// <summary>Appends instructions, their locals and exception handlers to <paramref name="to"/>.</summary>
@@ -375,9 +483,10 @@ public sealed partial class Module
             var called = m is MethodSpec spec ? spec.Method : (IMethodDefOrRef)m;
             var own = called as MethodDef ?? (called is MemberRef { IsMethodRef: true } r && r.DeclaringType?.ScopeType == host
                 ? host!.FindMethod(r.Name, r.MethodSig) : null);
-            if (own is not { IsVirtual: true } || own.DeclaringType != host) return;
-            if (host!.BaseType is TypeSpec) throw new CompileException("base calls into a generic base class are not supported yet.");
-            var aimed = new MemberRefUser(module, own.Name, own.MethodSig, host.BaseType);
+            if (own is null || own.IsStatic || own.IsConstructor || own.DeclaringType != host) return;
+            var found = TypeText.InBase(home, own, out bool complete);
+            if (found is null && complete) throw new CompileException($"No base class of {host!.Name} has {own.Name}.");
+            var aimed = found ?? new MemberRefUser(module, own.Name, own.MethodSig, host!.BaseType);
             ins.Operand = m is MethodSpec s ? new MethodSpecUser(aimed, s.GenericInstMethodSig) : aimed;
         }
 
@@ -385,7 +494,7 @@ public sealed partial class Module
         /// C# shows field initializers and `: base(...)` outside a constructor's body, but in IL they come
         /// first. Keep everything up to that call and continue with the new body.
         /// </summary>
-        CilBody KeepBaseCall(CilBody replacement)
+        public CilBody KeepBaseCall(CilBody replacement)
         {
             var old = target!.Body;
             var comparer = new SigComparer();

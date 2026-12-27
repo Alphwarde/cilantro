@@ -27,22 +27,54 @@ public sealed partial class Module
             try
             {
                 if (method.Body is null) throw new CompileException("This method has no body to replace.");
-                References();
-                var copy = OpenCopy(method.DeclaringType, method);
-                var name = PatchSource.Identifier(method.Name, "Method") + UniqueSuffix(method.DeclaringType);
-                var source = PatchSource.Write((MethodDef)copy.ResolveToken(methodToken), name, PatchSource.SpellBackingFields(csharpBody), Usings(method.DeclaringType));
-                var errors = Compile(copy, source, (name, method.Name), method, out var compiled);
-                if (errors.Count > 0) return new(false, errors);
-
                 // C# shows calls to other constructors outside the body, so for a struct the text says if there is one
                 bool chained = method.IsInstanceConstructor && method.DeclaringType.IsValueType && Decompile(methodToken) is var now
                     && now.IndexOf('{') is > 0 and var open && ThisCall().IsMatch(now[..open]);
-                var graft = new Graft(this, copy, ModuleDefMD.Load(compiled), method, name, references!, source.UsesBase, chained);
-                graft.ReplaceBody();
-                return Finish(graft, $"Edit {method.Name}");
+                return ReplaceBody(method, csharpBody, false, method.IsInstanceConstructor && (!method.DeclaringType.IsValueType || chained));
             }
-            catch (CompileException e) { return new(false, [e.Message]); }
+            catch (CompileException e) { return new(false, e.Errors); }
         }
+    }
+
+    /// <param name="keep">Keep what a constructor does before its body, which C# shows elsewhere.</param>
+    CompileResult ReplaceBody(MethodDef method, string body, bool async, bool keep)
+    {
+        var (graft, code, machine) = CompileBody(method, body, async, false);
+        if (keep) code = graft.KeepBaseCall(code);
+        this.made.UnionWith(graft.Created.OfType<IMemberDef>());
+        Soon($"Edit {method.Name}", [.. graft.Steps, .. SetBody(method, code, machine)]);
+        return new(true, []);
+    }
+
+    /// <summary>Changes that wait for each other. Code compiled in between only sees members that were there before.</summary>
+    List<Step>? waiting;
+
+    void Soon(string name, IEnumerable<Step> steps) { if (waiting is null) Change(name, steps); else waiting.AddRange(steps); }
+
+    /// <summary>Does several edits of code at once. Writing the file after each of them would take long.</summary>
+    void AtOnce(string name, Action work)
+    {
+        waiting = [];
+        try { work(); Change(name, waiting); }
+        finally { waiting = null; suffixes.Clear(); }
+    }
+
+    static Step[] SetBody(MethodDef method, dnlib.DotNet.Emit.CilBody body, List<CustomAttribute> machine) =>
+        [Fill(method.CustomAttributes, [.. method.CustomAttributes.Where(a => !Graft.IsStateMachine(a)), .. machine]), Set(() => method.Body, b => method.Body = b, body)];
+
+    (Graft Graft, dnlib.DotNet.Emit.CilBody Body, List<CustomAttribute> Machine) CompileBody(MethodDef method, string body, bool async, bool alone)
+    {
+        References();
+        var type = method.DeclaringType;
+        var copy = OpenCopy(type, method);
+        var suffix = UniqueSuffix(type);
+        var name = PatchSource.Identifier(method.Name, "Method") + suffix;
+        var source = PatchSource.Write((MethodDef)copy.ResolveToken(method.MDToken.Raw), name, PatchSource.SpellBackingFields(body), Usings(type), async, alone);
+        var errors = Compile(copy, source, (name, method.Name), method, out var compiled);
+        if (errors.Count > 0) throw new CompileException(errors);
+        var graft = new Graft(this, copy, ModuleDefMD.Load(compiled), method, name, suffix, references!, source.UsesBase);
+        var (code, machine) = graft.Body();
+        return (graft, code, machine);
     }
 
     [System.Text.RegularExpressions.GeneratedRegex(@"\)\s*:\s*this\s*\(")] private static partial System.Text.RegularExpressions.Regex ThisCall();
@@ -58,52 +90,6 @@ public sealed partial class Module
     {
         Decompiler(); // makes the resolver
         return references ??= new FrameworkReferences(module, resolver!);
-    }
-
-    public CompileResult AddMembers(uint typeToken, string csharp)
-    {
-        lock (gate)
-        {
-            var type = Resolve(typeToken) as TypeDef ?? throw new ArgumentException($"No type 0x{typeToken:X8}");
-            try
-            {
-                if (type.IsValueType || type.IsInterface || type.IsDelegate) throw new CompileException("Members can only be added to classes so far.");
-                if (type.IsGlobalModuleType) throw new CompileException("C# has no members outside of classes. Pick a class.");
-                References();
-                var copy = OpenCopy(type, null);
-                var suffix = UniqueSuffix(type);
-                var usings = Usings(type).ToList();
-                PatchSource Write(params int[] chainToOld) => PatchSource.WriteMembers((TypeDef)copy.ResolveToken(typeToken), PatchSource.SpellBackingFields(csharp), usings, chainToOld);
-                var source = Write();
-                var errors = Compile(copy, source, null, type, out var bytes);
-                // A this(...) that fits no new constructor may fit one the class has
-                int[] old = [];
-                for (int i = 0; errors.Count > 0 && Write([.. old, i]) is var other && i < 50; i++)
-                    if (other.Text != source.Text && Compile(copy, other, null, type, out var second) is var left && left.Count < errors.Count)
-                        (source, errors, bytes, old) = (other, left, second, [.. old, i]);
-                if (errors.Count > 0) return new(false, errors);
-                var compiled = ModuleDefMD.Load(bytes);
-                var patch = compiled.Types.Single(t => t.Name.String.Split('`')[0] == PatchClass);
-                if (patch.FindStaticConstructor() is not null) return new(false, ["New static fields can't have a starting value yet. Set it in a method."]);
-                var graft = new Graft(this, copy, compiled, type, suffix, references!, source.UsesBase);
-                graft.AddMembers();
-                foreach (var m in graft.Created)
-                {
-                    bool taken = m switch
-                    {
-                        MethodDef d when d.DeclaringType is null => type.Methods.Any(o => o.Name == d.Name && new SigComparer(SigComparerOptions.DontCompareTypeScope).Equals(o.MethodSig, d.MethodSig)),
-                        FieldDef d when d.DeclaringType is null => type.Fields.Any(o => o.Name == d.Name),
-                        PropertyDef d when d.DeclaringType is null && d.PropertySig.Params.Count == 0 => type.Properties.Any(o => o.Name == d.Name),
-                        EventDef d when d.DeclaringType is null => type.Events.Any(o => o.Name == d.Name),
-                        TypeDef d when d.DeclaringType is null => type.NestedTypes.Any(o => o.Name == d.Name),
-                        _ => false,
-                    };
-                    if (taken) return new(false, [$"{type.Name} already has {((IFullName)m).Name}."]);
-                }
-                return Finish(graft, $"Add to {type.Name}");
-            }
-            catch (CompileException e) { return new(false, [e.Message]); }
-        }
     }
 
     public CompileResult AddTypes(string csharp)
@@ -124,7 +110,7 @@ public sealed partial class Module
                 graft.AddTypes(wanted);
                 return Finish(graft, $"Add {string.Join(", ", wanted.Take(3).Select(t => t.Name))}");
             }
-            catch (CompileException e) { return new(false, [e.Message]); }
+            catch (CompileException e) { return new(false, e.Errors); }
         }
     }
 
@@ -216,18 +202,24 @@ public sealed partial class Module
                 Change("Change attributes", [.. graft.Steps, Fill(owner.CustomAttributes, [.. owner.CustomAttributes.Where(a => !old.Contains(a)), .. made])]);
                 return new(true, []);
             }
-            catch (CompileException e) { return new(false, [e.Message]); }
+            catch (CompileException e) { return new(false, e.Errors); }
         }
     }
 
     /// <summary>Appears in no name yet, so nothing generated with it can clash.</summary>
+    readonly HashSet<string> suffixes = []; // in use, but not in the module yet
+
     string UniqueSuffix(TypeDef? type)
     {
         for (int n = 1; ; n++)
         {
             var tag = $"__p{n}";
-            if (!module.Types.Any(t => t.Name.Contains(tag)) && (type is null || !type.Methods.Any(m => m.Name.Contains(tag)) && !type.NestedTypes.Any(t => t.Name.Contains(tag)))
-                && !added.Values.OfType<IFullName>().Any(a => a.Name.Contains(tag))) return tag;
+            if (!suffixes.Contains(tag) && !module.Types.Any(t => t.Name.Contains(tag)) && (type is null || !type.Methods.Any(m => m.Name.Contains(tag)) && !type.NestedTypes.Any(t => t.Name.Contains(tag)))
+                && !added.Values.OfType<IFullName>().Any(a => a.Name.Contains(tag)))
+            {
+                if (waiting is not null) suffixes.Add(tag);
+                return tag;
+            }
         }
     }
 
@@ -237,11 +229,24 @@ public sealed partial class Module
         var names = type is null ? [] : Decompiler().Decompile(System.Reflection.Metadata.Ecma335.MetadataTokens.EntityHandle((int)type.MDToken.Raw)).Members.OfType<UsingDeclaration>().Select(u => u.Namespace);
         return names.Concat(["System", "System.Collections.Generic", "System.IO", "System.Linq", "System.Text",
                 "System.Threading", "System.Threading.Tasks"])
-            .Distinct().Where(n => references!.HasNamespace(n) || module.Types.Any(t => t.Namespace == n)).ToList();
+            .Distinct().Where(n => references!.HasNamespace(n) || module.Types.Any(t => t.Namespace == n)).Concat(moreUsings).ToList();
     }
 
     /// <summary>The module as the compiler sees it. Tokens match the original, so results can be mapped back.</summary>
-    ModuleDefMD OpenCopy(TypeDef? type, MethodDef? method)
+    /// <param name="marker">Add the constructor that the class deriving from it calls.</param>
+    ModuleDefMD OpenCopy(TypeDef? type, MethodDef? method, bool marker = true)
+    {
+        // Methods of the same kind can share one, until something changes
+        var kind = (type, method is null ? 0 : !method.IsConstructor && !IsInit(method) ? 1 : method.IsStatic ? 2 : 3, marker);
+        return copies.TryGetValue(kind, out var had) ? had : copies[kind] = MakeCopy(type, method, marker);
+    }
+
+    readonly Dictionary<(TypeDef?, int, bool), ModuleDefMD> copies = [];
+    readonly System.Runtime.CompilerServices.ConditionalWeakTable<ModuleDefMD, MetadataReference> images = [];
+
+    static bool IsInit(MethodDef m) => m.MethodSig.RetType is CModReqdSig { Modifier.FullName: "System.Runtime.CompilerServices.IsExternalInit" };
+
+    ModuleDefMD MakeCopy(TypeDef? type, MethodDef? method, bool marker)
     {
         var copy = ModuleDefMD.Load(CurrentBytes());
         copy.Resources.Clear();
@@ -287,15 +292,36 @@ public sealed partial class Module
 
         if (target is null) return copy;
         if (!target.IsValueType && !target.IsInterface) target.IsSealed = target.IsAbstract = false;
-        if (target.FindMethod("<Clone>$") is { } clone) clone.Name = "__Clone"; // only records may derive from records
-        if (method?.IsConstructor == true) // constructors may assign readonly fields
+        foreach (var t in bases.Append(target)) if (t.FindMethod("<Clone>$") is { } clone) clone.Name = "__Clone"; // only records may derive from records
+        foreach (var m in target.Methods) m.IsFinal = false; // so a changed one can be compiled as an override of itself
+        // Then only `base.X()` is called directly, even if the class has an X of its own that isn't virtual
+        if (method is not null && !target.IsValueType && !target.IsInterface)
+            foreach (var m in target.Methods.Where(m => !m.IsStatic && !m.IsVirtual && !m.IsConstructor)) m.IsVirtual = m.IsNewSlot = true;
+        if (method is not null && (method.IsConstructor || IsInit(method))) // these may assign readonly fields and properties
+        {
             foreach (var f in target.Fields.Where(f => f.IsStatic == method.IsStatic)) f.IsInitOnly = false;
+            foreach (var p in target.Properties)
+            {
+                if (p.SetMethod is { } set && IsInit(set)) { set.Name = InitName + p.Name; set.MethodSig.RetType = copy.CorLibTypes.Void; }
+                // Graft turns calls of this one into what C# does here, which is to set the field
+                else if (p.SetMethod is null && p.GetMethod is { } get && get.IsStatic == method.IsStatic && target.FindField(PatchSource.SpellBackingFields($"<{p.Name}>k__BackingField")) is not null)
+                {
+                    var value = p.PropertySig.RetType;
+                    var made = new MethodDefUser(SetName + p.Name, get.IsStatic ? MethodSig.CreateStatic(copy.CorLibTypes.Void, value) : MethodSig.CreateInstance(copy.CorLibTypes.Void, value),
+                        MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.SpecialName | (get.IsStatic ? MethodAttributes.Static : 0));
+                    target.Methods.Add(made);
+                    p.SetMethod = made;
+                }
+            }
+        }
 
         // The derived class needs a base constructor to call. No real one takes an int*****.
-        if (!target.IsValueType && !target.IsInterface) target.Methods.Add(new MethodDefUser(".ctor", MethodSig.CreateInstance(copy.CorLibTypes.Void, PatchSource.Marker(copy)),
+        if (marker && !target.IsValueType && !target.IsInterface) target.Methods.Add(new MethodDefUser(".ctor", MethodSig.CreateInstance(copy.CorLibTypes.Void, PatchSource.Marker(copy)),
             MethodImplAttributes.IL, MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName));
         return copy;
     }
+
+    const string SetName = "__IlforgeSet_", InitName = "__IlforgeInit_";
 
     /// <param name="renamed">What a method is called in the source and what the user calls it.</param>
     /// <param name="member">For error messages, which should not mention the patch class.</param>
@@ -307,10 +333,14 @@ public sealed partial class Module
         if (errors.Count == 0 && !source.IsIntact(tree)) return ["There is a } too many."];
         if (errors.Count == 0)
         {
-            var image = new MemoryStream();
-            SaveKeepingTokens(copy, image);
+            var reference = images.GetValue(copy, c =>
+            {
+                var image = new MemoryStream();
+                SaveKeepingTokens(c, image);
+                return MetadataReference.CreateFromImage(image.ToArray());
+            });
             var compilation = CSharpCompilation.Create("__ilforge_patch", [tree],
-                [.. references!.Metadata, MetadataReference.CreateFromImage(image.ToArray())],
+                [.. references!.Metadata, reference],
                 new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
                     optimizationLevel: OptimizationLevel.Release, allowUnsafe: true));
             if (source.NeedsThis)
@@ -333,5 +363,9 @@ public sealed partial class Module
         }).Distinct().ToList();
     }
 
-    sealed class CompileException(string message) : Exception(message);
+    sealed class CompileException(IReadOnlyList<string> errors) : Exception(string.Join("\n", errors))
+    {
+        public CompileException(string message) : this([message]) { }
+        public IReadOnlyList<string> Errors => errors;
+    }
 }

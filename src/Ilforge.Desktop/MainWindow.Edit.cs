@@ -140,6 +140,28 @@ public sealed partial class MainWindow
             Say($"Changed {entry.Name}");
     }
 
+    /// <summary>The method, the type, or for anything else the type that it is in.</summary>
+    async Task EditCSharp(Place place)
+    {
+        if (Of(place) is not { IsCode: true } entry) return;
+        if (entry.Kind == "method") { await EditMethod(place); return; }
+        RefuseWhileDebugging();
+        var type = entry;
+        if (!entry.IsType)
+        {
+            var parent = place.Module.ItemFor(place.Token)?.Parent;
+            while (parent is not null && !(parent.Token is uint t && place.Module.Entries[t].IsType)) parent = parent.Parent;
+            if (parent?.Token is not uint found) return;
+            type = place.Module.Entries[found];
+        }
+        Say($"Decompiling {type.Name}...");
+        var text = await Task.Run(() => place.Module.Engine.GetTypeText(type.Token));
+        Say("Ready");
+        if (await Dialogs.EditCode(this, $"Edit {type.Kind}", $"{type.FullName}. What you leave as it is keeps its exact instructions.", text, "", "Compile",
+            t => Compile(place.Module, e => e.ReplaceType(type.Token, t)), 560, entry.IsType ? "" : entry.Name))
+            Say($"Compiled {type.Name}");
+    }
+
     async Task EditMethod(Place place)
     {
         if (Of(place) is not { Kind: "method" } entry) return;
@@ -194,7 +216,7 @@ public sealed partial class MainWindow
     {
         if (Of(place) is not { IsType: true } entry) return;
         RefuseWhileDebugging();
-        if (await Dialogs.EditCode(this, "Add members", $"Methods, fields, properties, events or nested types, added to {entry.FullName}", "public void NewMethod()\n{\n}\n", "", "Compile",
+        if (await Dialogs.EditCode(this, "Add members", entry.Kind == "enum" ? $"Values, added to {entry.FullName}" : $"Methods, fields, properties, events or nested types, added to {entry.FullName}", entry.Kind == "enum" ? "NewValue = 100," : "public void NewMethod()\n{\n}\n", "", "Compile",
             t => Compile(place.Module, e => e.AddMembers(place.Token, t), showNew: true)))
             Say($"Added to {entry.Name}");
     }

@@ -2,13 +2,13 @@
 dnSpy for linux, more or less, alongside a gef clone.
 A small .NET decompiler and assembly editor for Linux, in the spirit of dnSpy.
 
-**Status:** decompiling to C#, IL and hex views, analysis, search across files, editing in C#, IL or bytes with
-undo, changing types, members, attributes and resources, exporting a whole C# project and debugging .NET programs
-all work. A separate terminal debugger, `coriander`, covers native and .NET programs.
+**Status:** decompiling to C#, Visual Basic, IL and hex views, analysis, search across files, editing in C#, IL or bytes with
+undo, changing types, members, attributes and resources, C# scripts, exporting a whole C# project, and debugging .NET, Mono
+and Unity programs all work. A separate terminal debugger, `coriander`, covers native and .NET programs.
 
-**Not supported yet:** Visual Basic output, C# scripting, attaching to a running .NET program, Unity and Mono debugging,
-and editing a whole class as one text. In C# you write yourself: `base` calls into a generic base class, new members in structs
-and interfaces, and static constructors or starting values for new static fields. Edit the IL for those.
+**Not supported yet:** starting programs for debugging on Windows (attaching works there), .NET Framework programs on Windows
+and Unity games built with IL2CPP in the debugger, and changing code while a program runs. In C# you write yourself: `await` and
+`base` in methods of structs, and extension blocks. Edit the IL for those.
 
 ## Install on Linux
 
@@ -34,6 +34,7 @@ open are only read, unless you press **Debug**, and saving writes a patched copy
 | | |
 |---|---|
 | Tabs | Middle-click or Ctrl+click a name, in the tree or in C#, to open it in a new tab. Ctrl+W closes, Ctrl+Tab switches |
+| VB | The same code as Visual Basic, to read. Editing is in C# |
 | Names in C# | Click one to go there, also into other files, which open by themselves. Pointing at it shows what it is. All mentions of the one under the caret are marked |
 | Analyze | What uses something, creates it, overrides it or assigns it, and what it uses itself, in all open files. Open the arrows to go on from there |
 | Search | Pick a kind next to the box: types, strings, numbers and so on. Text between slashes, like `/^get_/`, is a regular expression |
@@ -45,9 +46,16 @@ open are only read, unless you press **Debug**, and saving writes a patched copy
 | View menu | The C# version and which language features to use, and light or dark colors |
 | Export project | Decompiles everything, patches included, into a folder with a `.csproj`. Large or obfuscated programs may need fixes before they build |
 
+### Scripts
+
+Ctrl+Alt+S opens a window for C# scripts that work with the open files, for things like renaming everything that matches a
+pattern. It comes with an example. What a script changes can be undone in one step. Scripts are ordinary programs
+with all your rights, so only run ones you trust.
+
 ### Changing a program
 
-Right-click something in the tree or in the code, or use the Edit menu. Methods can be rewritten in C# or IL. Types and members
+Right-click something in the tree or in the code, or use the Edit menu. Methods can be rewritten in C# or IL, and **Edit C#** on a
+type opens the whole class as one text, where members can be changed, added and removed together. Types and members
 can be added, renamed and deleted, and **Properties** and **Attributes** change the rest. Renaming also renames
 overrides and everything in the same file that uses the name, but not other files. Deleting refuses if something still uses it.
 Ctrl+Z takes back any change, all the way to the original.
@@ -56,14 +64,20 @@ Writing C# needs the .NET version the target was built for on the machine.
 
 ### Debugging
 
-Linux only. Click left of a line number, or press F9, to set a breakpoint, then press F5. Cilantro asks for
-arguments first, and then **really runs the program**, so do this with programs you don't trust in a virtual machine.
-No source code or symbols are needed, and patches you made but didn't save are included.
+Click left of a line number, or press F9, to set a breakpoint. No source code or symbols are needed. There are three ways to begin:
+
+- **Start** (F5, Linux only): Cilantro asks for arguments first, and then **really runs the program**, so do this with programs
+  you don't trust in a virtual machine. Patches you made but didn't save are included.
+- **Attach** (Ctrl+Alt+P): picks a .NET program that runs already. Stopping only lets go of it, and it runs on.
+- **Connect to Mono or Unity** (Ctrl+Alt+Shift+P): for programs started with `--debugger-agent`, as the dialog shows, Unity
+  development builds with script debugging, and the Unity editor. On Linux those on the same computer are in the Attach list too.
+  Tested with Mono itself, but not with a Unity game yet.
 
 | | |
 |---|---|
 | C# and IL | Both show breakpoints and the current line. A breakpoint in IL goes to the start of its C# line |
 | Variables | Open objects with the arrow. Double-click changes a value. Red ones changed since the last stop. Pointing at a variable in the C# shows its value too. Type an expression below to watch it, Delete removes it |
+| Set next statement | Ctrl+Shift+F10 lets the program go on from the line under the caret instead, forward or back in the same method |
 | Call stack, Threads | Click one to see its code and variables |
 | Breakpoints | Click to go there, Delete to remove, the box switches one off. Right-click for a condition like `i == 3`, stopping only from the third hit, or printing something like `i is {i}` instead of stopping |
 | Exceptions | The start dialog can stop at all of them or only some |
@@ -71,9 +85,10 @@ No source code or symbols are needed, and patches you made but didn't save are i
 | Output | What the program prints. Type below it to send input |
 
 The program's own libraries open by themselves when it stops in one. For a downloaded library, open its `.dll`
-from the program's folder before you start. The program has no real terminal, so ones that
-read single keys or draw the whole screen work better in `coriander`. The limits listed there for .NET
-programs apply here too, and code can't be edited while a program runs.
+from the program's folder before you start. A program that was started here
+has no real terminal, so ones that read single keys or draw the whole screen work better when you start them yourself and attach.
+It also runs from a temporary copy, so one that checks its own file may refuse to start. Attaching doesn't have that problem,
+but a program that wasn't built for debugging may not show all of its variables then.
 
 ### Without installing
 
@@ -143,7 +158,8 @@ run from a temporary copy with added debug information, so ones that check their
 | Ctrl+O / Ctrl+S | Open / save patched copy |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
 | Ctrl+K | Search |
-| Ctrl+E / Ctrl+Shift+E | Edit the method in C# / in IL |
+| Ctrl+E / Ctrl+Shift+E | Edit the method or type in C# / the method in IL |
+| Ctrl+Alt+S | C# scripts |
 | Alt+Enter / F2 / Delete | Properties / rename / delete (in the tree) |
 | X / Ctrl+R | Find references / analyze |
 | F12 or a click | Go to where a name is defined |
@@ -153,9 +169,10 @@ run from a temporary copy with added debug information, so ones that check their
 | In IL: Enter, Insert, N, Delete | Edit, insert, replace with nop, remove |
 | In hex: Enter, Ctrl+F, F3 | Edit, find, find next |
 | F5 / Shift+F5 / Ctrl+Shift+F5 | Debug or continue / stop / restart |
+| Ctrl+Alt+P / Ctrl+Alt+Shift+P | Attach / connect to Mono or Unity |
 | F9 | Set or remove a breakpoint |
 | F10 / F11 / Shift+F11 | Step over / into / out |
-| Ctrl+F10 | Run to the cursor |
+| Ctrl+F10 / Ctrl+Shift+F10 | Run to the cursor / set next statement |
 | F6 | Pause |
 
 ## Layout
@@ -165,12 +182,14 @@ run from a temporary copy with added debug information, so ones that check their
 | `src/Ilforge.Core` | `IModule`, the contract between UI and engine |
 | `src/Ilforge.Engine` | Loading, IL, search, patching, decompiling, compiling |
 | `src/Ilforge.Desktop` | The desktop app (Avalonia) |
-| `src/Ilforge.Debug` | Debugging: drives GDB and netcoredbg, makes symbols from decompiled code |
+| `src/Ilforge.Live` | The desktop app's debugger, for .NET and Mono |
+| `src/Ilforge.Debug` | Makes lines and symbols from decompiled code, and drives GDB and netcoredbg for `coriander` |
 | `src/Ilforge.Terminal` | `coriander`, the terminal debugger |
 | `src/Ilforge.Web` | Local server and web UI |
 | `samples` | Test targets |
 | `tests/Check` | Progress checker |
 | `tests/DebugCheck` | Debugs small native and .NET programs (Linux) |
+| `tests/LiveCheck` | Debugs running .NET and Mono programs |
 | `tests/DesktopCheck` | Drives the desktop app without a screen |
 
 ## License

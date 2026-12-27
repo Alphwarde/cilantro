@@ -15,6 +15,7 @@ using ICSharpCode.Decompiler.Metadata;
 namespace Ilforge.Debug;
 
 public sealed record MethodLocation(uint Token, string Type, string Name, string File, int Line);
+public readonly record struct CodeRange(int Start, int End, string File, int Line);
 public sealed record IlLine(int Offset, string OpCode, string Operand);
 
 /// <summary>
@@ -108,6 +109,39 @@ public sealed class DebugCopy
         var points = body.Instructions.Where(i => i.SequencePoint is { StartLine: not Hidden }).ToList();
         var found = points.FirstOrDefault(i => i.Offset >= start && i.Offset < end) ?? points.LastOrDefault(i => i.Offset <= start) ?? points.FirstOrDefault();
         return found is null ? null : (found.SequencePoint.Document.Url, found.SequencePoint.StartLine);
+    }
+
+    /// <summary>The decompiled file's own types and methods. Their tokens are the same as in the original.</summary>
+    public ModuleDefMD Metadata => module;
+
+    /// <summary>The pieces of IL that belong to one step, in order. Line is 0 for code that has no line.</summary>
+    public IReadOnlyList<CodeRange> Ranges(uint method)
+    {
+        if (module.ResolveToken(method) is not MethodDef { Body: { Instructions: [.., var last] all } }) return [];
+        var points = all.Where(i => i.SequencePoint is not null).ToList();
+        int end = (int)last.Offset + last.GetSize();
+        var ranges = points.Select((p, i) => new CodeRange((int)p.Offset, i + 1 < points.Count ? (int)points[i + 1].Offset : end, p.SequencePoint.Document.Url, p.SequencePoint.StartLine is Hidden ? 0 : p.SequencePoint.StartLine)).ToList();
+        if (points.Count > 0 && points[0].Offset > 0) ranges.Insert(0, new(0, (int)points[0].Offset, "", 0));
+        return ranges;
+    }
+
+    /// <summary>Where a method starts, past what only prepares it.</summary>
+    public (uint Method, int Offset)? Start(uint method) =>
+        module.ResolveToken(method) is MethodDef m && FirstPoint(m) is { } p && Body(m) is var body ? (body.MDToken.Raw, (int)body.Body.Instructions.First(i => i.SequencePoint == p).Offset) : null;
+
+    /// <summary>The variables that have a name at an offset, by their number.</summary>
+    public IReadOnlyList<(int Index, string Name)> Variables(uint method, int offset)
+    {
+        if (module.ResolveToken(method) is not MethodDef { Body: { PdbMethod.Scope: { } all } }) return [];
+        var found = new List<(int, string)>();
+        void Look(PdbScope scope)
+        {
+            if (scope != all && (scope.Start is { } start && offset < start.Offset || scope.End is { } end && offset >= end.Offset)) return;
+            found.AddRange(scope.Variables.Where(v => (v.Attributes & PdbLocalAttributes.DebuggerHidden) == 0).Select(v => (v.Local.Index, v.Name)));
+            foreach (var inner in scope.Scopes) Look(inner);
+        }
+        Look(all);
+        return found;
     }
 
     public string[]? Source(string file) => sources.GetValueOrDefault(file);

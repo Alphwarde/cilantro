@@ -10,7 +10,8 @@ public sealed partial class Module
     sealed record Edit(string Name, IReadOnlyList<Step> Steps);
 
     readonly List<Edit> done = [], undone = [];
-    int baked;      // edits that are already part of `original`
+    int baked;      // how many steps are already part of `original`
+    int StepsDone => done.Sum(e => e.Steps.Count); // which stays the same when edits are put together
     Edit? lastSaved;
 
     public string? UndoName { get { lock (gate) return done.LastOrDefault()?.Name; } }
@@ -22,7 +23,7 @@ public sealed partial class Module
     {
         lock (gate)
         {
-            if (done.LastOrDefault() is not { } edit) return null;
+            if (done.LastOrDefault() is not { } edit || group is { } g && done.Count <= g.From) return null;
             foreach (var step in edit.Steps.Reverse()) step.Undo();
             done.RemoveAt(done.Count - 1);
             undone.Add(edit);
@@ -30,6 +31,44 @@ public sealed partial class Module
             Renumber();
             return edit.Name;
         }
+    }
+
+    (string Name, int From, Edit? Last, Dictionary<IMemberDef, uint> Tokens)? group;
+
+    public void BeginGroup(string name)
+    {
+        lock (gate)
+        {
+            if (group is not null) throw new InvalidOperationException("There is a group already.");
+            group = (name, done.Count, done.LastOrDefault(), Tokens());
+        }
+    }
+
+    public bool EndGroup()
+    {
+        lock (gate)
+        {
+            if (group is not { } g) return false;
+            group = null;
+            if (done.Count == g.From && done.LastOrDefault() == g.Last) { moved = []; return false; }
+            Merge(g.Name, g.From);
+            moved = Moves(g.Tokens);
+            return true;
+        }
+    }
+
+    Dictionary<IMemberDef, uint> Tokens() => made.Where(m => m.Module == module).ToDictionary(m => m, m => m.MDToken.Raw);
+    Dictionary<uint, uint> Moves(Dictionary<IMemberDef, uint> before) => before.Where(t => t.Key.Module == module && t.Key.MDToken.Raw != t.Value).ToDictionary(t => t.Value, t => t.Key.MDToken.Raw);
+
+    /// <summary>Makes one edit of all from there on.</summary>
+    void Merge(string name, int from)
+    {
+        var parts = done.Skip(from).ToList();
+        if (parts.Count == 0) return;
+        var all = new Edit(name, [.. parts.SelectMany(e => e.Steps)]);
+        if (lastSaved is not null && parts[^1] == lastSaved) lastSaved = all; // saved in between
+        done.RemoveRange(from, parts.Count);
+        done.Add(all);
     }
 
     public string? Redo()
@@ -61,6 +100,7 @@ public sealed partial class Module
         undone.Clear();
         done.Add(new(name, list));
         DropDecompiler();
+        copies.Clear();
         Renumber();
     }
 

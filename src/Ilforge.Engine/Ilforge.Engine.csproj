@@ -6,6 +6,12 @@
     <PackageReference Include="dnlib" Version="4.5.0" />
     <PackageReference Include="ICSharpCode.Decompiler" Version="11.3.0.10298" />
     <PackageReference Include="ICSharpCode.BamlDecompiler" Version="11.3.0.10298" />
-    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.13.0" />
+    <!-- The converter to Visual Basic needs the Features packages, and 5.12.0 is their newest version. All of Roslyn has to be the same one. -->
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Scripting" Version="5.12.0" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Features" Version="5.12.0" />
+    <PackageReference Include="Microsoft.CodeAnalysis.VisualBasic.Features" Version="5.12.0" />
+    <PackageReference Include="ICSharpCode.CodeConverter" Version="10.0.2.1104" />
+    <PackageReference Include="Microsoft.Bcl.AsyncInterfaces" Version="10.0.0" />
   </ItemGroup>
 </Project>

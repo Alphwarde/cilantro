@@ -2,6 +2,7 @@
   <Folder Name="/samples/">
     <Project Path="samples/CrackMe/CrackMe.csproj" />
     <Project Path="samples/Shapes/Shapes.csproj" />
+    <Project Path="samples/Ticker/Ticker.csproj" />
     <Project Path="samples/WithLibrary/App/App.csproj" />
     <Project Path="samples/WithLibrary/Lib/Lib.csproj" />
   </Folder>
@@ -10,6 +11,7 @@
     <Project Path="src/Ilforge.Debug/Ilforge.Debug.csproj" />
     <Project Path="src/Ilforge.Desktop/Ilforge.Desktop.csproj" />
     <Project Path="src/Ilforge.Engine/Ilforge.Engine.csproj" />
+    <Project Path="src/Ilforge.Live/Ilforge.Live.csproj" />
     <Project Path="src/Ilforge.Terminal/Ilforge.Terminal.csproj" />
     <Project Path="src/Ilforge.Web/Ilforge.Web.csproj" />
   </Folder>
@@ -17,5 +19,6 @@
     <Project Path="tests/Check/Check.csproj" />
     <Project Path="tests/DebugCheck/DebugCheck.csproj" />
     <Project Path="tests/DesktopCheck/DesktopCheck.csproj" />
+    <Project Path="tests/LiveCheck/LiveCheck.csproj" />
   </Folder>
 </Solution>

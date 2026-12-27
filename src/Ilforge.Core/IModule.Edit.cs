@@ -17,6 +17,10 @@ public partial interface IModule
     IReadOnlyDictionary<uint, uint> Moved => new Dictionary<uint, uint>();
     /// <returns>The name of the change, or null if there was none.</returns>
     string? Undo() => null;
+    /// <summary>What changes until EndGroup counts as one change. Undo can't go further back in the meantime.</summary>
+    void BeginGroup(string name) { }
+    /// <returns>If there were any changes. Moved then tells about all of them.</returns>
+    bool EndGroup() => false;
     string? Redo() => null;
 
     // ---------- IL ----------
@@ -45,6 +49,11 @@ public partial interface IModule
     CompileResult AddTypes(string csharp) => throw Missing;
     /// <summary>Compiles methods, fields, properties, events or nested types and adds them to a type.</summary>
     CompileResult AddMembers(uint typeToken, string csharp) => throw Missing;
+
+    /// <summary>A type as C# that can be edited and given to ReplaceType.</summary>
+    string GetTypeText(uint typeToken) => throw Missing;
+    /// <summary>Compiles what differs from GetTypeText and changes just that.</summary>
+    CompileResult ReplaceType(uint typeToken, string csharp) => throw Missing;
 
     // ---------- resources and bytes ----------
 
@@ -75,6 +84,8 @@ public partial interface IModule
     string GetStructureText(uint id) => throw Missing;
 
     void SetOptions(DecompileOptions options) { }
+    /// <summary>Like Decompile, but Visual Basic. It is translated from the C#, so it can't be compiled back.</summary>
+    string DecompileToBasic(uint token) => throw Missing;
 }
 
 /// <param name="Kind">text, flag ("true" or "false") or choice</param>

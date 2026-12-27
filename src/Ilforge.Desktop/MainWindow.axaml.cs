@@ -76,10 +76,10 @@ public sealed partial class MainWindow : Window
         On(ResourceButton, PickResource);
         On(BackButton, () => Step(tab.Past, tab.Future));
         On(ForwardButton, () => Step(tab.Future, tab.Past));
-        On(EditButton, () => tab.Current is { } p ? EditMethod(p) : Task.CompletedTask);
+        On(EditButton, () => tab.Current is { } p ? EditCSharp(p) : Task.CompletedTask);
         On(RefsButton, FindReferences);
         CloseResults.Click += (_, _) => ShowResults(null, []);
-        foreach (var (button, shows) in new[] { (CSharpTab, View.CSharp), (ILTab, View.IL), (HexTab, View.Hex) })
+        foreach (var (button, shows) in new[] { (CSharpTab, View.CSharp), (BasicTab, View.VisualBasic), (ILTab, View.IL), (HexTab, View.Hex) })
             button.IsCheckedChanged += (_, _) =>
             {
                 if (selecting || button.IsChecked != true) return;
@@ -438,6 +438,7 @@ public sealed partial class MainWindow : Window
         tab.View = view;
         selecting = true;
         CSharpTab.IsChecked = view == View.CSharp;
+        BasicTab.IsChecked = view == View.VisualBasic;
         ILTab.IsChecked = view == View.IL;
         HexTab.IsChecked = view == View.Hex;
         selecting = false;
@@ -516,7 +517,10 @@ public sealed partial class MainWindow : Window
         tab.Title = entry?.Name ?? "Empty";
         tab.Tip = entry is null ? "" : $"{entry.FullName}\n{tab.Current!.Module.Path}";
         ShowTabs();
-        CSharpTab.Content = resource || entry?.Kind is "table" or "assembly" ? "Content" : "C#";
+        bool code = entry is null || entry.IsCode || entry.Kind == "module";
+        CSharpTab.Content = code ? "C#" : "Content";
+        BasicTab.IsVisible = code;
+        if (!code && view == View.VisualBasic) SetView(view = View.CSharp);
         ResourceButton.IsVisible = resource;
         OffsetBox.IsVisible = view == View.Hex && entry is not null;
         BackButton.IsEnabled = tab.Past.Count > 0;
@@ -524,7 +528,7 @@ public sealed partial class MainWindow : Window
         SaveButton.IsEnabled = ExportButton.IsEnabled = entry is not null;
         ShowDebugButtons();
         RefsButton.IsEnabled = entry?.IsCode == true;
-        EditButton.IsEnabled = entry?.Kind == "method";
+        EditButton.IsEnabled = entry is { IsCode: true, Kind: not "delegate" };
         Heading.Text = entry is null ? "" : entry.IsCode ? $"{entry.FullName}   0x{entry.Token:X8}" : entry.FullName;
         if (entry is null || tab.Current is not { } place)
         {
@@ -570,6 +574,15 @@ public sealed partial class MainWindow : Window
                 ShowMarks();
                 if (place.Line is int n && n < list.Count) SelectIL(list[n]);
                 else if (list.FirstOrDefault(r => r.IsCurrent) is { } current) SelectIL(current);
+            }
+            else if (view == View.VisualBasic)
+            {
+                var work = Task.Run(() => module.Engine.DecompileToBasic(place.Token));
+                if (await Task.WhenAny(work, Task.Delay(400)) != work && number == loadNumber) ShowMessage("Translating...", "The first time takes a few seconds.");
+                var text = await work;
+                if (number != loadNumber) return;
+                csharp.Read(text, basic: true);
+                ShowText(text);
             }
             else
             {
@@ -747,7 +760,8 @@ public sealed partial class MainWindow : Window
             Key.F10 when e.KeyModifiers == KeyModifiers.Control => RunToCursor,
             Key.O when ctrl => PickFiles,
             Key.S when ctrl => PickSave,
-            Key.E when ctrl && tab.Current is { } p => () => EditMethod(p),
+            Key.E when ctrl && tab.Current is { } p => () => EditCSharp(p),
+            Key.S when e.KeyModifiers is (KeyModifiers.Control | KeyModifiers.Alt) => () => { OpenScripts(); return Task.CompletedTask; },
             Key.K when ctrl => () => { SearchBox.Focus(); SearchBox.SelectAll(); return Task.CompletedTask; },
             Key.W when ctrl => () => CloseTab(tab),
             Key.T when ctrl && tab.Current is { } place => () => OpenTab(place),
@@ -756,7 +770,7 @@ public sealed partial class MainWindow : Window
             Key.Left when alt => () => Step(tab.Past, tab.Future),
             Key.Right when alt => () => Step(tab.Future, tab.Past),
             Key.X when e.KeyModifiers == KeyModifiers.None && !typing => FindReferences,
-            >= Key.F5 and <= Key.F11 when DebugKey(e.Key, e.KeyModifiers) is { } debug => debug,
+            Key.P or >= Key.F5 and <= Key.F11 when DebugKey(e.Key, e.KeyModifiers) is { } debug => debug,
             Key.Escape when Results.IsVisible && !typing => () => { ShowResults(null, []); return Task.CompletedTask; },
             _ => null,
         };

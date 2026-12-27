@@ -18,6 +18,7 @@ var config = AppContext.BaseDirectory.Contains($"{Path.DirectorySeparatorChar}Re
 var sample = Path.Combine(root, "samples", "CrackMe", "bin", config, "net10.0", "CrackMe.dll");
 var withLibrary = Path.Combine(root, "samples", "WithLibrary", "App", "bin", config, "net10.0", "App.dll");
 var shapes = Path.Combine(root, "samples", "Shapes", "bin", config, "net10.0", "Shapes.dll");
+var ticker = Path.Combine(root, "samples", "Ticker", "bin", config, "net10.0", "Ticker.dll");
 var shots = args.FirstOrDefault();
 if (shots is not null) Directory.CreateDirectory(shots);
 
@@ -25,6 +26,8 @@ if (shots is not null) Directory.CreateDirectory(shots);
 var cache = Directory.CreateTempSubdirectory("cilantro-cache").FullName;
 Environment.SetEnvironmentVariable("XDG_CACHE_HOME", cache);
 Environment.SetEnvironmentVariable("TMPDIR", cache);
+if (OperatingSystem.IsLinux()) _ = setenv("TMPDIR", cache, 1); // the debugger's native part has to agree
+[System.Runtime.InteropServices.DllImport("libc")] static extern int setenv(string name, string value, int overwrite);
 
 int failed = 0;
 MainWindow? window = null;
@@ -256,7 +259,9 @@ async Task Checks()
     });
     await ToolChecks(w);
     if (OperatingSystem.IsLinux()) await DebuggingChecks(w);
-    else Console.WriteLine("Debugging needs Linux, so its checks were skipped.");
+    else Console.WriteLine("Starting programs needs Linux, so those checks were skipped.");
+    await AttachChecks(w);
+    if (Environment.GetEnvironmentVariable("CILANTRO_MONO") is { Length: > 0 } mono) await MonoChecks(w, mono.Split(':')[0]);
     await Check("a file that is not .NET gives a clear message", async () =>
     {
         await w.OpenFiles([Path.Combine(root, "README.md")]);
@@ -402,6 +407,67 @@ async Task ToolChecks(MainWindow w)
         for (int i = 0; i < 6 && Module("Shapes").Patched; i++) await w.Undo();
         Assert(!Module("Shapes").Patched && !Has("New.Fresh"), "everything can be undone");
         Key_(Key.W, RawInputModifiers.Control);
+    });
+    await Check("a whole class is edited as one text", async () =>
+    {
+        await w.Go(At("Shapes.Counter"));
+        await Until(() => code.Text.Contains("count++"));
+        Press(Get<Button>("EditButton"));
+        var dialog = await Dialog(w);
+        var editor = In<TextEditor>(dialog).Single();
+        editor.Text = editor.Text.Replace("count++;", "count += Two(");
+        Answer(dialog, "Compile");
+        await Until(() => In<SelectableTextBlock>(dialog).Any(t => t.Text?.Contains("error CS") == true));
+        Shot(dialog, "19-edit-class");
+        editor.Text = editor.Text.Replace("count += Two(", "count += Two();").Replace("private int count;", "private int count;\n\tstatic int Two() => 2;");
+        Answer(dialog, "Compile");
+        await Until(() => !dialog.IsVisible && code.Text.Contains("count += Two()") && Has("Shapes.Counter.Two"));
+        await w.Go(At("Shapes.Counter.count"));
+        Key_(Key.E, RawInputModifiers.Control);
+        dialog = await Dialog(w);
+        editor = In<TextEditor>(dialog).Single();
+        Assert(editor.Text.Contains("class Counter") && editor.Text[editor.CaretOffset..].StartsWith("count;"), "a field opens its class, at the field");
+        Answer(dialog, "Cancel");
+        await Until(() => !dialog.IsVisible);
+        await w.Undo();
+        Assert(!Module("Shapes").Patched && !Has("Shapes.Counter.Two"), "one step back");
+    });
+    await Check("Visual Basic", async () =>
+    {
+        await w.Go(At("Shapes.Counter"));
+        Get<RadioButton>("BasicTab").IsChecked = true;
+        await Until(() => code.IsVisible && code.Text.Contains("RaiseEvent Changed(count)"));
+        w.UpdateLayout();
+        Shot(w, "20-visual-basic");
+        await w.Go(new(Module("Shapes"), Module("Shapes").Entries.Values.Single(e => e.Name == "02 TypeDef").Token));
+        await Until(() => code.IsVisible && code.Text.Contains("\"Square\""));
+        Assert(!Get<RadioButton>("BasicTab").IsVisible && Get<RadioButton>("CSharpTab").IsChecked == true, "only where there is code");
+        await w.Go(At("Shapes.Program.Main"));
+        await Until(() => code.IsVisible && code.Text.Contains("static void Main"));
+    });
+    await Check("scripts", async () =>
+    {
+        Key_(Key.S, RawInputModifiers.Control | RawInputModifiers.Alt);
+        var scripts = await Dialog(w);
+        var (editor, output) = (In<TextEditor>(scripts).First(), In<TextEditor>(scripts).Last());
+        Answer(scripts, "Run");
+        await Until(() => output.Text.Contains("Shapes.Counter, "));
+        editor.Text = "var c = Types().First(t => t.Name == \"Counter\");\nPrint(File.AddMembers(c.Token, \"public int One() => 1;\").Ok);\nFile.Rename(c.Token, \"Meter\");\nShow(c.Token);";
+        Answer(scripts, "Run");
+        await Until(() => output.Text.Contains("True") && Has("Shapes.Meter.One") && code.Text.Contains("class Meter"));
+        scripts.UpdateLayout();
+        Shot(scripts, "21-script");
+        editor.Text = "Print(Open(@\"" + sample + "\").Info.Name + Files.Count); while (true) { }";
+        Answer(scripts, "Run");
+        await Until(() => output.Text.Contains("CrackMe"));
+        Assert(!In<Button>(scripts).Single(b => b.Content as string == "Run").IsEnabled, "one at a time");
+        Answer(scripts, "Stop");
+        await Until(() => output.Text.Contains("Stopped.") && In<Button>(scripts).Single(b => b.Content as string == "Run").IsEnabled);
+        scripts.Close();
+        await w.Go(At("Shapes.Meter"));
+        await w.Undo();
+        Assert(!Module("Shapes").Patched && Has("Shapes.Counter") && !Has("Shapes.Counter.One"), "all of a script is one step back");
+        await w.Go(At("Shapes.Program.Main"));
     });
     await Check("analysis goes from use to use", async () =>
     {
@@ -582,6 +648,106 @@ async Task ToolChecks(MainWindow w)
         second.Close();
         File.WriteAllText(file, "{ broken");
         Assert(Preferences.Load(file).Files.Count == 0, "a broken file is no problem");
+    });
+}
+
+async Task AttachChecks(MainWindow w)
+{
+    T Get<T>(string name) where T : Control => w.FindControl<T>(name)!;
+    var (tree, code, status, state, values) = (Get<ListBox>("Tree"), Get<TextEditor>("Code"), Get<TextBlock>("Status"), Get<TextBlock>("DebugStatus"), Get<ListBox>("Values"));
+    var margin = code.TextArea.LeftMargins.OfType<MarkMargin>().Single();
+    void Key_(Key key, RawInputModifiers with = RawInputModifiers.None) => w.KeyPress(key, with, PhysicalKey.None, null);
+    int LineWith(string text) => code.Document.GetLineByOffset(code.Text.IndexOf(text, StringComparison.Ordinal)).LineNumber;
+    string Current() => margin.Marks.Current is > 0 and var n ? code.Document.GetText(code.Document.GetLineByNumber(n)).Trim() : "";
+    bool Paused() => Get<Button>("OverButton").IsEffectivelyEnabled && values.ItemCount > 0;
+    await Check("debugging: attaching to a program that runs already, and letting it go", async () =>
+    {
+        foreach (var m in tree.Items.OfType<TreeItem>().Where(i => i.IsModule).Select(i => i.Module).ToList()) await w.CloseModule(m, ask: false);
+        Get<RadioButton>("CSharpTab").IsChecked = true;
+        using var program = Process.Start(new ProcessStartInfo("dotnet", [ticker]) { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true })!;
+        var errors = program.StandardError.ReadToEndAsync();
+        try
+        {
+            Assert((await program.StandardOutput.ReadLineAsync())!.StartsWith("ready"), "it should run");
+            w.Focus();
+            Key_(Key.P, RawInputModifiers.Control | RawInputModifiers.Alt);
+            var dialog = await Dialog(w);
+            var list = dialog.GetVisualDescendants().OfType<ListBox>().Single();
+            await Until(() => list.ItemCount > 0);
+            list.SelectedItem = list.Items.OfType<Ilforge.Live.RunningProgram>().Single(p => p.Id == program.Id);
+            dialog.UpdateLayout();
+            Shot(dialog, "22-attach");
+            Press(dialog.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == "Attach"));
+            await Until(() => tree.Items.OfType<TreeItem>().Any(i => i.IsModule && i.Text.StartsWith("Ticker")) && Get<Button>("PauseButton").IsEffectivelyEnabled);
+            var module = tree.Items.OfType<TreeItem>().Single(i => i.IsModule).Module;
+            await w.Go(new(module, module.Unique["Tick"]!.Value));
+            await Until(() => code.Text.Contains("Twice("));
+            await w.ToggleBreakpoint(LineWith("Twice("));
+            await Until(Paused);
+            Assert(Current().Contains("Twice("), $"stopped at: {Current()}, {status.Text}");
+            Assert(!Get<Button>("RestartButton").IsEffectivelyEnabled && !Get<TextBox>("InputBox").IsEffectivelyEnabled, "it was not started here");
+            w.UpdateLayout();
+            Shot(w, "23-attached");
+            Key_(Key.F10);
+            await Until(() => Paused() && !Current().Contains("Twice("));
+            code.TextArea.Caret.Line = LineWith("Twice(");
+            Key_(Key.F10, RawInputModifiers.Control | RawInputModifiers.Shift);
+            await Until(() => Paused() && Current().Contains("Twice("));
+            foreach (var x in w.Debugger.Breakpoints.ToList()) await w.Debugger.Remove(x);
+            Key_(Key.F5);
+            await Until(() => Get<Button>("PauseButton").IsEffectivelyEnabled);
+            Key_(Key.F6);
+            await Until(() => Get<Button>("OverButton").IsEffectivelyEnabled && state.Text == "Paused");
+            Key_(Key.F5, RawInputModifiers.Shift);
+            await Until(() => status.Text!.StartsWith("Let go"));
+            await Task.Delay(300);
+            Assert(!program.HasExited, "it should run on");
+        }
+        catch when (program.HasExited) { throw new Exception($"it ended with {program.ExitCode}: {await errors}"); }
+        finally { program.Kill(); }
+    });
+}
+
+async Task MonoChecks(MainWindow w, string build)
+{
+    T Get<T>(string name) where T : Control => w.FindControl<T>(name)!;
+    var (tree, code, status, values) = (Get<ListBox>("Tree"), Get<TextEditor>("Code"), Get<TextBlock>("Status"), Get<ListBox>("Values"));
+    var margin = code.TextArea.LeftMargins.OfType<MarkMargin>().Single();
+    int LineWith(string text) => code.Document.GetLineByOffset(code.Text.IndexOf(text, StringComparison.Ordinal)).LineNumber;
+    await Check("debugging: a Mono program", async () =>
+    {
+        foreach (var m in tree.Items.OfType<TreeItem>().Where(i => i.IsModule).Select(i => i.Module).ToList()) await w.CloseModule(m, ask: false);
+        var start = new ProcessStartInfo(build) { RedirectStandardInput = true, RedirectStandardOutput = true };
+        start.Environment["MONO_ENV_OPTIONS"] = "--debugger-agent=transport=dt_socket,address=127.0.0.1:56131,server=y,suspend=n";
+        using var program = Process.Start(start)!;
+        try
+        {
+            Assert((await program.StandardOutput.ReadLineAsync())!.StartsWith("ready"), "it should run");
+            _ = program.StandardOutput.ReadToEndAsync();
+            Assert(Ilforge.Live.RunningProgram.List().Any(p => p.Id == program.Id && p.Port == 56131 && p.File == build + ".dll"), "it should be offered for attaching too");
+            w.Focus();
+            w.KeyPress(Key.P, RawInputModifiers.Control | RawInputModifiers.Alt | RawInputModifiers.Shift, PhysicalKey.None, null);
+            var dialog = await Dialog(w);
+            dialog.GetVisualDescendants().OfType<TextBox>().First().Text = "127.0.0.1:56131";
+            dialog.UpdateLayout();
+            Shot(dialog, "24-connect");
+            Press(dialog.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == "Connect"));
+            await Until(() => tree.Items.OfType<TreeItem>().Any(i => i.IsModule && i.Text.StartsWith("Ticker")) && Get<Button>("PauseButton").IsEffectivelyEnabled);
+            var module = tree.Items.OfType<TreeItem>().Single(i => i.IsModule).Module;
+            await w.Go(new(module, module.Unique["Tick"]!.Value));
+            await Until(() => code.Text.Contains("Twice("));
+            await w.ToggleBreakpoint(LineWith("Twice("));
+            await Until(() => Get<Button>("OverButton").IsEffectivelyEnabled && values.ItemCount > 0);
+            Assert(margin.Marks.Current == LineWith("Twice("), $"stopped at line {margin.Marks.Current}");
+            w.UpdateLayout();
+            Shot(w, "25-mono");
+            w.KeyPress(Key.F5, RawInputModifiers.Shift, PhysicalKey.None, null);
+            await Until(() => status.Text!.StartsWith("Let go"));
+            foreach (var x in w.Debugger.Breakpoints.ToList()) await w.Debugger.Remove(x);
+            await Task.Delay(300);
+            Assert(!program.HasExited, "it should run on");
+        }
+        finally { program.Kill(); }
     });
 }
 
@@ -810,8 +976,11 @@ async Task DebuggingChecks(MainWindow w)
         {
             Click(w, Row(threads, threads.Items.OfType<ThreadRow>().Single(t => t.Thread.Id == id)));
             await Until(() => threads.Items.OfType<ThreadRow>().Any(t => t.Thread.Id == id && t.Thread.Current));
-            await Task.Delay(300);
-            found |= values.Items.OfType<ValueRow>().Any(v => v.Value == "77");
+            for (int i = 0; i < 20 && !found; i++)
+            {
+                await Task.Delay(100);
+                found = values.Items.OfType<ValueRow>().Any(v => v.Value == "77");
+            }
         }
         Assert(found, "the worker's variable should be readable");
         Get<TabControl>("DebugTabs").SelectedIndex = 0;

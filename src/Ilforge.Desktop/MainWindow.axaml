@@ -16,7 +16,7 @@
           <Button x:Name="ExportButton" Content="Export project" ToolTip.Tip="Decompile everything into a C# project" IsEnabled="False" />
           <Button x:Name="BackButton" Content="←" ToolTip.Tip="Back (Alt+Left)" AutomationProperties.Name="Back" IsEnabled="False" />
           <Button x:Name="ForwardButton" Content="→" ToolTip.Tip="Forward (Alt+Right)" AutomationProperties.Name="Forward" IsEnabled="False" />
-          <Button x:Name="EditButton" Content="Edit method" ToolTip.Tip="Ctrl+E" IsEnabled="False" />
+          <Button x:Name="EditButton" Content="Edit C#" ToolTip.Tip="Change the method or type on screen (Ctrl+E)" IsEnabled="False" />
           <Button x:Name="RefsButton" Content="Find references" ToolTip.Tip="X" IsEnabled="False" />
           <Button x:Name="DebugButton" Content="Debug" ToolTip.Tip="Run this program and look inside it (F5)" IsEnabled="False" />
         </StackPanel>
@@ -76,6 +76,7 @@
           <Button x:Name="ResourceButton" DockPanel.Dock="Right" Content="Save to file" Margin="4,0" IsVisible="False" />
           <StackPanel Orientation="Horizontal" Spacing="4">
             <RadioButton x:Name="CSharpTab" Content="C#" GroupName="view" Theme="{StaticResource {x:Type ToggleButton}}" IsChecked="True" />
+            <RadioButton x:Name="BasicTab" Content="VB" ToolTip.Tip="Visual Basic, translated from the C#" GroupName="view" Theme="{StaticResource {x:Type ToggleButton}}" />
             <RadioButton x:Name="ILTab" Content="IL" GroupName="view" Theme="{StaticResource {x:Type ToggleButton}}" />
             <RadioButton x:Name="HexTab" Content="Hex" GroupName="view" Theme="{StaticResource {x:Type ToggleButton}}" />
             <TextBlock x:Name="Heading" Classes="dim" VerticalAlignment="Center" Margin="8,0" />

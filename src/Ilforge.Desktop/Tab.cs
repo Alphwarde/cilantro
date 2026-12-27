@@ -3,7 +3,7 @@ using Avalonia;
 
 namespace Ilforge.Desktop;
 
-enum View { CSharp, IL, Hex }
+enum View { CSharp, VisualBasic, IL, Hex }
 
 /// <summary>Each tab has its own history, view and scroll position.</summary>
 sealed class Tab : INotifyPropertyChanged

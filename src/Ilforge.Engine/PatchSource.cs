@@ -10,7 +10,7 @@ namespace Ilforge.Engine;
 public sealed partial class Module
 {
     /// <summary>The C# file that gets compiled: a derived class with one method, holding the user's code.</summary>
-    sealed class PatchSource
+    sealed partial class PatchSource
     {
         public static readonly CSharpParseOptions ParseOptions = new(LanguageVersion.Latest);
 
@@ -23,9 +23,12 @@ public sealed partial class Module
 
         const string Self = "__self";
 
+        /// <summary>A using as the user wrote it, and not just the namespace.</summary>
+        static bool IsRaw(string u) => u.Contains('\n');
+
         static void Usings(StringBuilder sb, IEnumerable<string> usings, TypeDef? type, Printer printer)
         {
-            foreach (var u in usings) sb.Append($"using {Printer.Namespace(u)};\n");
+            foreach (var u in usings) sb.Append(IsRaw(u) ? u : $"using {Printer.Namespace(u)};\n");
             var outermost = type;
             for (var outer = type?.DeclaringType; outer is not null; outer = outer.DeclaringType)
             {
@@ -42,51 +45,56 @@ public sealed partial class Module
             sb.Append($"unsafe {PatchClass}(int***** x) : base(x) {{ }}\n");
         }
 
-        /// <summary>New members, in the class that stands for theirs.</summary>
-        /// <param name="chainToOld">Numbers of the constructors, counted from the last, whose this(...) means one the class already has and not a new one.</param>
-        public static PatchSource WriteMembers(TypeDef type, string members, IEnumerable<string> usings, IReadOnlyCollection<int> chainToOld)
+        /// <summary>New members without their code, in a type that stands for theirs. See Shells.</summary>
+        public static PatchSource WriteShells(TypeDef type, string shells, IEnumerable<string> usings, bool usesBase)
         {
             var typeNames = Names(type.GenericParameters, "T");
             var printer = new Printer(typeNames, []);
             var sb = new StringBuilder();
             Usings(sb, usings, type, printer);
-            Class(sb, type, typeNames, printer);
+            sb.Append($"[System.AttributeUsage(System.AttributeTargets.All)] sealed class {MarkName} : System.Attribute {{ public {MarkName}(int n) {{ }} }}\n");
+            var name = PatchClass + List(typeNames);
+            var constraints = printer.Constraints(type.GenericParameters, typeNames);
+            if (type.IsEnum) sb.Append($"enum {name} : {printer.Type(type.GetEnumUnderlyingType())}\n{{\n");
+            else if (type.IsInterface) sb.Append($"unsafe interface {name}{constraints}\n{{\n");
+            else if (type.IsValueType) sb.Append($"unsafe {(type.CustomAttributes.IsDefined("System.Runtime.CompilerServices.IsByRefLikeAttribute") ? "ref " : "")}struct {name}{constraints}\n{{\n");
+            else sb.Append($"unsafe abstract class {name} : {printer.Name(type, typeNames)}{constraints}\n{{\n{PatchClass}(int***** x) : base(x) {{ }}\n");
             int start = sb.Length;
-            // The class has another name here, so constructors need it too
-            var simple = Identifier(type.Name.String.Split('`')[0], "");
-            var root = CSharpSyntaxTree.ParseText($"class {(simple == "" ? "C" : "@" + simple)} {{\n{members}\n}}", ParseOptions).GetRoot();
-            int shift = root.ToFullString().IndexOf('\n') + 1;
-            var outer = root.ChildNodes().OfType<ClassDeclarationSyntax>().FirstOrDefault();
-            var insertions = new List<(int At, int Added)>();
-            var text = new StringBuilder(members);
-            int number = -1;
-            foreach (var c in (outer?.Members.OfType<ConstructorDeclarationSyntax>() ?? []).Reverse())
-            {
-                number++;
-                if (c.Modifiers.Any(SyntaxKind.StaticKeyword)) throw new CompileException("Static constructors can't be added. Edit the existing one, or give the fields a value in a static method.");
-                if (c.Initializer is null) Put(c.ParameterList.Span.End, 0, " : base((int*****)null)");
-                else if (c.Initializer.ThisOrBaseKeyword.IsKind(SyntaxKind.ThisKeyword)) { if (chainToOld.Contains(number)) Put(c.Initializer.ThisOrBaseKeyword.SpanStart, 4, "base"); }
-                else throw new CompileException("A new constructor can call this(...), but base(...) is not supported yet.");
-                Put(c.Identifier.SpanStart, c.Identifier.Span.Length, PatchClass);
-                if (!c.Modifiers.Any(SyntaxKind.UnsafeKeyword)) Put(c.Modifiers.Count > 0 ? c.Modifiers[0].SpanStart : c.Identifier.SpanStart, 0, "unsafe ");
-            }
-            sb.Append(text);
+            sb.Append(shells);
             int end = sb.Length;
             sb.Append("\n}\n");
-            return new PatchSource { Text = sb.ToString(), bodyStart = start, bodyEnd = end, insertions = insertions, UsesBase = root.DescendantNodes().Any(n => n is BaseExpressionSyntax) };
-
-            void Put(int at, int remove, string what)
-            {
-                text.Remove(at - shift, remove).Insert(at - shift, what);
-                insertions.Add((at - shift, what.Length - remove));
-            }
+            return new PatchSource { Text = sb.ToString(), bodyStart = start, bodyEnd = end, UsesBase = usesBase };
         }
+
+        /// <summary>A constructor that does nothing but call another one, of the base class or of the class itself.</summary>
+        public static PatchSource WriteBaseCall(MethodDef constructor, bool own, string arguments, IEnumerable<string> usings)
+        {
+            var type = constructor.DeclaringType;
+            var typeNames = Names(type.GenericParameters, "T");
+            var printer = new Printer(typeNames, []);
+            var sb = new StringBuilder();
+            // Static members of the class can be used in the arguments
+            if (typeNames.Count == 0) usings = usings.Append($"using static {printer.Name(type, [])};\n");
+            Usings(sb, usings, type, printer);
+            sb.Append($"unsafe abstract class {PatchClass}{List(typeNames)} : {(own ? printer.Name(type, typeNames) : printer.Type(type.BaseType.ToTypeSig()))}{printer.Constraints(type.GenericParameters, typeNames)}\n{{\n");
+            sb.Append($"{PatchClass}({string.Join(", ", Parameters(constructor, printer))}) : base(\n");
+            int start = sb.Length;
+            sb.Append(arguments);
+            int end = sb.Length;
+            sb.Append("\n) { }\n}\n");
+            return new PatchSource { Text = sb.ToString(), bodyStart = start, bodyEnd = end, UsesBase = false };
+        }
+
+        static IEnumerable<string> Parameters(MethodDef method, Printer printer) => method.Parameters.Where(p => p.IsNormalMethodParameter).Select(p =>
+            $"{printer.Parameter(p)} @{Identifier(p.Name, $"A_{p.Index}")}");
+
+        [GeneratedRegex(@"^\s*(global\s+)?using\s", RegexOptions.Multiline)] private static partial Regex RawUsing();
 
         /// <summary>Whole types, or any other file. Nothing is put around it but the usual usings.</summary>
         public static PatchSource WriteFile(string text, IEnumerable<string> usings, string after = "")
         {
             var sb = new StringBuilder();
-            foreach (var u in usings) sb.Append($"global using {Printer.Namespace(u)};\n");
+            foreach (var u in usings) sb.Append(IsRaw(u) ? RawUsing().Replace(u, "global using ") : $"global using {Printer.Namespace(u)};\n");
             int start = sb.Length;
             sb.Append(text);
             return new PatchSource { Text = sb.ToString() + after, bodyStart = start, bodyEnd = sb.Length, UsesBase = false };
@@ -138,7 +146,9 @@ public sealed partial class Module
             };
         }
 
-        public static PatchSource Write(MethodDef method, string name, string body, IEnumerable<string> usings)
+        /// <param name="async">Even if nothing in it awaits.</param>
+        /// <param name="alone">Leaves out the parameters, for the starting values of fields, which can't use them.</param>
+        public static PatchSource Write(MethodDef method, string name, string body, IEnumerable<string> usings, bool async = false, bool alone = false)
         {
             var type = method.DeclaringType;
             var typeNames = Names(type.GenericParameters, "T");
@@ -155,14 +165,13 @@ public sealed partial class Module
 
             // `await` is only a keyword in an async method, so parse it as one to find out
             var probe = CSharpSyntaxTree.ParseText($"class C {{ async void M() {{\n{body}\n}} }}", ParseOptions).GetRoot();
-            bool async = probe.DescendantNodes(n => n is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax))
+            async |= probe.DescendantNodes(n => n is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax))
                 .Any(n => n is AwaitExpressionSyntax
                     || n is CommonForEachStatementSyntax f && f.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword)
                     || n is UsingStatementSyntax u && u.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword)
                     || n is LocalDeclarationStatementSyntax l && l.AwaitKeyword.IsKind(SyntaxKind.AwaitKeyword));
 
-            var parameters = method.Parameters.Where(p => p.IsNormalMethodParameter).Select((p, i) =>
-                $"{printer.Parameter(p)} @{Identifier(p.Name, $"A_{p.Index}")}");
+            var parameters = alone ? [] : Parameters(method, printer);
             if (needsThis && !method.IsStatic)
             {
                 if (async && type.IsValueType) throw new CompileException("await in a struct's method is not supported yet. Edit the IL instead.");
@@ -200,7 +209,14 @@ public sealed partial class Module
         public string Position(Location location)
         {
             int at = location.SourceSpan.Start;
-            if (!location.IsInSource || at < bodyStart) return "";
+            if (!location.IsInSource) return "";
+            if (location.GetMappedLineSpan() is { HasMappedPath: true, Path: Module.Written.User } place)
+            {
+                int first = Text.LastIndexOf('\n', Math.Max(0, at - 1)) + 1;
+                int ours = insertions.Sum(i => i.At + bodyStart + insertions.Where(o => o.At < i.At).Sum(o => o.Added) is var here && here >= first && here < at ? i.Added : 0);
+                return $"({place.StartLinePosition.Line + 1},{Math.Max(1, place.StartLinePosition.Character + 1 - ours)}): ";
+            }
+            if (at < bodyStart) return "";
             var before = Text.AsSpan(bodyStart, Math.Min(at, bodyEnd) - bodyStart);
             // What we put into the same line doesn't count
             int line = before.LastIndexOf('\n') + 1, added = 0;
@@ -212,12 +228,13 @@ public sealed partial class Module
             return $"({before.Count('\n') + 1},{Math.Max(1, before.Length - line + 1 - added)}): ";
         }
 
-        // The decompiler shows <Name>k__BackingField in property accessors, which is not valid C#.
-        // The replacement has the same length, so error positions stay right.
+        // The decompiler shows <Name>k__BackingField in property accessors, and <name>P for a parameter in the first line of a
+        // class, which are not valid C#. The replacements have the same length, so error positions stay right. The second
+        // gets letters that look like bars, since _name_P could well be a real name.
         public static string SpellBackingFields(string text) =>
-            Regex.Replace(text, @"<(\w+)>k__BackingField\b", "_$1_k__BackingField");
+            Regex.Replace(Regex.Replace(text, @"<(\w+)>k__BackingField\b", "_$1_k__BackingField"), @"<(\w+)>P\b", "\u01C0$1\u01C0P");
         public static string UnspellBackingField(string name) =>
-            Regex.Replace(name, @"^_(\w+)_k__BackingField$", "<$1>k__BackingField");
+            Regex.Replace(Regex.Replace(name, @"^_(\w+)_k__BackingField$", "<$1>k__BackingField"), "^\u01C0(\\w+)\u01C0P$", "<$1>P");
 
         public static bool IsIdentifier(string s) => SyntaxFacts.IsValidIdentifier(s);
         public static string Identifier(string? s, string otherwise) => s is not null && IsIdentifier(s) ? s : otherwise;

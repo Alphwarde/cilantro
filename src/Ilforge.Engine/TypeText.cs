@@ -183,6 +183,42 @@ public sealed partial class Module
                 $"Say which {name}: " + string.Join(", ", named.Take(12).Select(m => $"{name}({string.Join(", ", m.MethodSig.Params.Select(there.Write))})")));
         }
 
+        /// <summary>A method of another type, as this module has to refer to it.</summary>
+        /// <param name="scope">That type, with its generic arguments.</param>
+        public static IMethodDefOrRef Mention(Module home, ITypeDefOrRef scope, MethodDef method) => method.Module == home.module && scope is not TypeSpec ? method
+            : new MemberRefUser(home.module, method.Name, (MethodSig)new Importer(home.module, ImporterOptions.TryToUseDefs, default, new Public(home)).Import(method.MethodSig), scope);
+
+        /// <summary>What `base.X()` in a method means: the nearest one that a base class has.</summary>
+        /// <param name="complete">All base classes could be looked at.</param>
+        public static IMethodDefOrRef? InBase(Module home, MethodDef own, out bool complete)
+        {
+            complete = true;
+            var importer = new Importer(home.module, ImporterOptions.TryToUseDefs, default, new Public(home));
+            for (var at = own.DeclaringType.BaseType; at?.ResolveTypeDef() is { } type;)
+            {
+                var arguments = (at.ToTypeSig() as GenericInstSig)?.GenericArguments ?? [];
+                if (Same(type, own, arguments, false) is { } found) return Mention(home, at, found);
+                if (type.BaseType is null) return null;
+                at = importer.Import(Fill(type.BaseType.ToTypeSig(), arguments)).ToTypeDefOrRef();
+            }
+            complete = false; // one of them is in a file that isn't here
+            return null;
+        }
+
+        /// <summary>Puts the arguments of a generic type where it says T.</summary>
+        public static TypeSig Fill(TypeSig sig, IList<TypeSig> arguments) => sig switch
+        {
+            GenericVar v when v.Number < arguments.Count => arguments[(int)v.Number],
+            GenericInstSig g => new GenericInstSig(g.GenericType, g.GenericArguments.Select(a => Fill(a, arguments)).ToList()),
+            SZArraySig a => new SZArraySig(Fill(a.Next, arguments)),
+            ArraySig a => new ArraySig(Fill(a.Next, arguments), a.Rank, a.Sizes, a.LowerBounds),
+            PtrSig p => new PtrSig(Fill(p.Next, arguments)),
+            ByRefSig b => new ByRefSig(Fill(b.Next, arguments)),
+            CModReqdSig m => new CModReqdSig(m.Modifier, Fill(m.Next, arguments)),
+            CModOptSig m => new CModOptSig(m.Modifier, Fill(m.Next, arguments)),
+            _ => sig,
+        };
+
         /// <summary>Splits at commas that aren't inside brackets.</summary>
         public static List<string> SplitArguments(string text)
         {

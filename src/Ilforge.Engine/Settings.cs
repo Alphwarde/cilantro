@@ -291,6 +291,12 @@ public sealed partial class Module
         foreach (var other in pairs.Select(p => p.Member).OfType<MethodDef>().ToList())
             foreach (var p in other.DeclaringType.Properties.Where(p => p.Name == member.Name && member is PropertyDef && (p.GetMethods.Contains(other) || p.SetMethods.Contains(other))))
                 if (pairs.All(x => x.Member != p)) pairs.Add((p, now));
+        return Renaming(pairs);
+    }
+
+    /// <summary>These and no others, but with every mention of them.</summary>
+    IEnumerable<Step> Renaming(IReadOnlyCollection<(IMemberDef Member, UTF8String Name)> pairs)
+    {
         var steps = new List<Step>();
         // dnlib makes these anew for every method that uses generics, so only the ones in the code itself count
         var mentions = Instructions().Select(c => c.Ins.Operand is MethodSpec s ? s.Method : c.Ins.Operand).OfType<MemberRef>()
@@ -355,12 +361,11 @@ public sealed partial class Module
         }
     }
 
-    static MethodDef? Same(TypeDef type, MethodDef m, IList<TypeSig> arguments) => type.Methods.FirstOrDefault(b => b.IsVirtual && b != m && b.Name == m.Name && b.MethodSig.Params.Count == m.MethodSig.Params.Count
-        && b.MethodSig.GenParamCount == m.MethodSig.GenParamCount && b.MethodSig.Params.Zip(m.MethodSig.Params).All(p => Filled(p.First, arguments) == p.Second.FullName));
+    static MethodDef? Same(TypeDef type, MethodDef m, IList<TypeSig> arguments, bool isVirtual = true) => type.Methods.FirstOrDefault(b => (isVirtual ? b.IsVirtual : !b.IsStatic && !b.IsPrivate) && b != m && b.Name == m.Name && b.MethodSig.Params.Count == m.MethodSig.Params.Count
+        && b.MethodSig.GenParamCount == m.MethodSig.GenParamCount && b.MethodSig.Params.Zip(m.MethodSig.Params).All(p => new SigComparer(SigComparerOptions.DontCompareTypeScope).Equals(TypeText.Fill(p.First, arguments), p.Second)));
 
     /// <summary>A type as text, with the arguments of a generic base filled in.</summary>
-    static string Filled(TypeSig sig, IList<TypeSig> arguments) =>
-        Regex.Replace(sig.FullName, @"(?<!!)!(\d+)", m => int.Parse(m.Groups[1].Value) is var n && n < arguments.Count ? arguments[n].FullName : m.Value);
+    static string Filled(TypeSig sig, IList<TypeSig> arguments) => TypeText.Fill(sig, arguments).FullName;
 
     static IEnumerable<(TypeDef Type, IList<TypeSig> Arguments)> Bases(TypeDef t)
     {

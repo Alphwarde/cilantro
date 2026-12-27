@@ -22,6 +22,15 @@ sealed partial class CSharpText(Control owner) : DocumentColorizingTransformer
     [GeneratedRegex("""(?<com>//[^\n]*|/\*[\s\S]*?\*/)|(?<str>\$?@"(?:[^"]|"")*"|@\$"(?:[^"]|"")*"|\$?"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])+')|(?<num>\b\d[\w.]*)|(?<id>@?[\p{L}_]\w*)""")]
     private static partial Regex Tokens { get; }
 
+    static readonly HashSet<string> BasicKeywords = new(("AddHandler AddressOf Alias And AndAlso As Async Await Boolean ByRef Byte ByVal Call Case Catch CBool CByte CChar CDate CDbl CDec Char CInt Class CLng CObj Const " +
+        "Continue CSByte CShort CSng CStr CType CUInt CULng CUShort Custom Date Decimal Declare Default Delegate Dim DirectCast Do Double Each Else ElseIf End Enum Erase Error Event Exit False Finally For Friend Function Get " +
+        "GetType GoTo Handles If Implements Imports In Inherits Integer Interface Is IsNot Iterator Let Lib Like Long Loop Me Mod Module MustInherit MustOverride MyBase MyClass NameOf Namespace Narrowing New Next Not Nothing " +
+        "NotInheritable NotOverridable Object Of On Operator Option Optional Or OrElse Out Overloads Overridable Overrides ParamArray Partial Private Property Protected Public RaiseEvent ReadOnly ReDim RemoveHandler Resume Return " +
+        "SByte Select Set Shadows Shared Short Single Static Step Stop String Structure Sub SyncLock Then Throw To True Try TryCast TypeOf UInteger ULong UShort Using Wend When While Widening With WithEvents WriteOnly Xor Yield").Split(' '), StringComparer.OrdinalIgnoreCase);
+
+    [GeneratedRegex("""(?<com>'[^\n]*)|(?<str>\$?"(?:[^"]|"")*"c?)|(?<num>\b\d[\w.]*|&[HhOoBb][\dA-Fa-f_]+)|(?<id>\[?[\p{L}_]\w*)""")]
+    private static partial Regex BasicTokens { get; }
+
     List<Piece> pieces = [];
 
     /// <summary>The thing whose every mention is marked, or 0.</summary>
@@ -29,16 +38,17 @@ sealed partial class CSharpText(Control owner) : DocumentColorizingTransformer
 
     /// <param name="links">What the names mean. Without them, colors are a guess from how the text looks.</param>
     /// <param name="current">What is on screen, which needs no link to itself.</param>
-    public void Read(string text, IReadOnlyList<CodeLink>? links = null, uint current = 0)
+    /// <param name="basic">It is Visual Basic.</param>
+    public void Read(string text, IReadOnlyList<CodeLink>? links = null, uint current = 0, bool basic = false)
     {
         var list = new List<Piece>();
         Selected = 0;
         int next = 0;
-        foreach (Match m in Tokens.Matches(text))
+        foreach (Match m in (basic ? BasicTokens : Tokens).Matches(text))
         {
             int at = m.Index, end = m.Index + m.Length;
             string color = m.Groups["com"].Success ? "Comment" : m.Groups["str"].Success ? "String" : m.Groups["num"].Success ? "Number"
-                : Keywords.Contains(m.Value) ? "Keyword" : links is null && end < text.Length && text[end] == '(' ? "Method" : "Text";
+                : (basic ? BasicKeywords : Keywords).Contains(m.Value) ? "Keyword" : links is null && end < text.Length && text[end] == '(' ? "Method" : "Text";
             // An interpolated string has names inside
             for (; links is not null && next < links.Count && links[next].Start < end; next++)
             {
