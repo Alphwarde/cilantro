@@ -118,3 +118,7 @@ run from a temporary copy with added debug information, so ones that check their
 | `tests/Check` | Progress checker |
 | `tests/DebugCheck` | Debugs small native and .NET programs (Linux) |
 | `tests/DesktopCheck` | Drives the desktop app without a screen |
+
+## License
+
+[MIT](LICENSE)
