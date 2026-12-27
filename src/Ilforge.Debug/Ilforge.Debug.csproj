@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="dnlib" Version="4.5.0" />
+    <PackageReference Include="ICSharpCode.Decompiler" Version="11.3.0.10298" />
+  </ItemGroup>
+</Project>

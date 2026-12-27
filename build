@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds Cilantro and installs it for the current user, so `cilantro` works from any folder.
+# Builds Cilantro and its terminal debugger and installs them for the current user, so `cilantro` and
+# `coriander` work from any folder.
 # Run it again after `git pull` to update.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
@@ -17,9 +18,14 @@ esac
 # The same, for Alpine and other systems that use musl
 if ldd --version 2>&1 | grep -qi musl; then rid=${rid/linux/linux-musl}; fi
 
-app="$HOME/.local/share/cilantro"
 bin="$HOME/.local/bin"
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+
+fetch() { # url file
+  if command -v curl >/dev/null; then curl -fsSL "$1" -o "$2"
+  elif command -v wget >/dev/null; then wget -qO "$2" "$1"
+  else fail "Install curl or wget first."; fi
+}
 
 # ---------- .NET 10 or newer ----------
 has_sdk() { "$1" --list-sdks 2>/dev/null | grep -qE '^[1-9][0-9]+\.'; }
@@ -35,10 +41,7 @@ if ! dotnet=$(find_dotnet); then
   say "Installing the .NET 10 SDK into ~/.dotnet (any other version stays as it is)..."
   script=$(mktemp)
   trap 'rm -f "$script"' EXIT
-  url=https://dot.net/v1/dotnet-install.sh
-  if command -v curl >/dev/null; then curl -fsSL "$url" -o "$script"
-  elif command -v wget >/dev/null; then wget -qO "$script" "$url"
-  else fail "Install curl or wget first."; fi
+  fetch https://dot.net/v1/dotnet-install.sh "$script"
   bash "$script" --channel 10.0 --install-dir "$HOME/.dotnet" --no-path
   dotnet=$(find_dotnet) || fail "The .NET 10 SDK did not install correctly."
 fi
@@ -48,26 +51,56 @@ export DOTNET_ROOT="$root"
 # ---------- build and install ----------
 say "Building..."
 rm -rf dist
-"$dotnet" publish src/Ilforge.Desktop -c Release -r "$rid" --self-contained -o dist -v quiet
+"$dotnet" publish src/Ilforge.Desktop -c Release -r "$rid" --self-contained -o dist/cilantro -v quiet
+"$dotnet" publish src/Ilforge.Terminal -c Release -r "$rid" --self-contained -o dist/coriander -v quiet
 
-mkdir -p "$bin" "$(dirname "$app")"
-rm -rf "$app.new"
-cp -r dist "$app.new"
-rm -rf "$app"
-mv "$app.new" "$app"
-
-# Cilantro starts without .NET, but compiling C# into a method looks for it on the PATH
-rm -f "$bin/cilantro"
-cat > "$bin/cilantro" <<LAUNCHER
+install_app() { # name
+  local app="$HOME/.local/share/$1/app"
+  mkdir -p "$bin" "$(dirname "$app")"
+  rm -rf "$app.new"
+  cp -r "dist/$1" "$app.new"
+  rm -rf "$app"
+  mv "$app.new" "$app"
+  # They start without .NET, but compiling C# and running .NET programs look for it on the PATH
+  rm -f "$bin/$1"
+  cat > "$bin/$1" <<LAUNCHER
 #!/bin/sh
 [ -d "$root" ] && export PATH="$root:\$PATH"
-exec "$app/cilantro" "\$@"
+exec "$app/$1" "\$@"
 LAUNCHER
-chmod +x "$bin/cilantro"
+  chmod +x "$bin/$1"
+}
+# Where earlier versions of this script put Cilantro, without the app folder
+if [ -x "$HOME/.local/share/cilantro/cilantro" ]; then rm -rf "$HOME/.local/share/cilantro"; fi
+install_app cilantro
+install_app coriander
+
+# ---------- what coriander uses underneath ----------
+version=3.2.0-1092
+case "$rid" in
+  linux-x64)   file=netcoredbg-linux-amd64.tar.gz; sum=080eb3b2d2152465f599d3b33d1ee6e747794e11cc0a3773ec689f5e5f2c5afa ;;
+  linux-arm64) file=netcoredbg-linux-arm64.tar.gz; sum=065ff49badec8a695dbea2de6ab6a330c774a191e426a217ab8cc05250627ccb ;;
+  *)           file= ;;
+esac
+net="$HOME/.local/share/coriander/netcoredbg"
+if [ -z "$file" ]; then
+  say "There is no ready-made netcoredbg for this system, so coriander can only debug native programs here."
+elif [ "$(cat "$net/version" 2>/dev/null)" != "$version" ]; then
+  say "Downloading netcoredbg, for debugging .NET programs..."
+  work=$(mktemp -d)
+  fetch "https://github.com/Samsung/netcoredbg/releases/download/$version/$file" "$work/$file"
+  echo "$sum  $work/$file" | sha256sum -c --quiet - || fail "The netcoredbg download is damaged. Nothing was installed from it."
+  tar xzf "$work/$file" -C "$work"
+  echo "$version" > "$work/netcoredbg/version"
+  rm -rf "$net"
+  mv "$work/netcoredbg" "$net"
+  rm -rf "$work"
+fi
+command -v gdb >/dev/null || say "GDB is not installed. coriander needs it for native programs: sudo apt install gdb (or your system's equivalent)"
 
 # ---------- PATH ----------
 case ":$PATH:" in
-  *":$bin:"*) say "Done. Start it with: cilantro" ;;
+  *":$bin:"*) say "Done. Start with: cilantro, or coriander <program>" ;;
   *)
     line='export PATH="$HOME/.local/bin:$PATH"'
     case "$(basename "${SHELL:-sh}")" in
@@ -78,6 +111,6 @@ case ":$PATH:" in
     esac
     mkdir -p "$(dirname "$rc")"
     grep -qsxF "$line" "$rc" || printf '\n# Added by Cilantro\n%s\n' "$line" >> "$rc"
-    say "Done. Open a new terminal, then start it with: cilantro"
+    say "Done. Open a new terminal, then start with: cilantro, or coriander <program>"
     ;;
 esac

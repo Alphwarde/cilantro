@@ -3,7 +3,8 @@ dnSpy for linux, more or less, alongside a gef clone.
 A small .NET decompiler and assembly editor for Linux, in the spirit of dnSpy.
 
 **Status:** loading, IL view, search, IL patching, decompiling to C# and compiling C# back
-into a method all work. Next: a hex view, a resource viewer and a debugger.
+into a method all work. A separate terminal debugger,
+`coriander`, covers native and .NET programs. Next: a hex view, a resource viewer and debugging in the desktop app.
 
 **Not supported yet** when replacing a method with C#: instance methods of structs, methods in
 interfaces, and `base` calls into a generic base class. Edit the IL for those.
@@ -18,8 +19,9 @@ cd cilantro
 
 Then open a new terminal and run `cilantro`, or `cilantro target.dll`. The script installs only into
 your home folder, no sudo needed. If you don't have .NET 10, it downloads it to `~/.dotnet`.
+It also installs `coriander`, the [terminal debugger](#coriander-the-terminal-debugger).
 
-To update: `git pull && ./build`. To remove: `rm -r ~/.local/share/cilantro ~/.local/bin/cilantro`.
+To update: `git pull && ./build`. To remove: `rm -r ~/.local/share/{cilantro,coriander} ~/.local/bin/{cilantro,coriander} ~/.cache/coriander`.
 
 It is a native window, with no Wine involved.
 
@@ -48,7 +50,47 @@ dotnet run --project src/Ilforge.Web -- target.dll    # add --demo for canned da
 
 Options: `--port N`, `--no-browser`.
 
-## Keys
+## Coriander, the terminal debugger
+
+Shows code, registers or variables, stack and trace after every step. It debugs native Linux programs
+(needs GDB: `sudo apt install gdb`) and .NET programs, which it shows as decompiled C# next to their IL.
+No symbols or source code are needed.
+
+```bash
+coriander ./program args
+coriander target.dll args
+coriander -p PID          # attach to a running native program
+```
+
+Then `start` stops at the beginning of the program and `run` goes on until something stops it. Unlike
+Cilantro, this **runs the program**, so open programs you don't trust in a virtual machine.
+
+| Both | |
+|---|---|
+| `b`, `bl` | Set and list breakpoints: a function, `file:line`, `*address`, or a .NET token, with an optional `if` |
+| `c`, `n`, `s`, `fin` | Continue, next line, into a call, out of a function. Enter repeats, Ctrl+C pauses |
+| `p`, `set`, `bt`, `f` | Work out a value, change one, show the trace, look at another frame |
+
+| Native | |
+|---|---|
+| `ni`, `si`, `u` | Step one instruction, disassemble |
+| `tele`, `hexdump`, `search`, `write`, `vmmap` | Look through and change memory |
+| `checksec`, `got`, `canary`, `pattern` | Protections, imports, stack canary, crash offsets |
+| anything else | Goes to GDB: `x/10gx $rsp`, `watch`, `catch syscall` and so on |
+
+| .NET | |
+|---|---|
+| `locals`, `il`, `list` | Variables, IL and decompiled code |
+| `methods`, `files` | Find what to stop at |
+
+`help` lists everything. `-e "command"`, `-x file` and `--batch` run commands from a script.
+
+**Not supported yet:** stepping into a .NET program's own libraries (only its main `.dll` is
+decompiled), attaching to running .NET programs, single-file .NET apps, registers and memory
+of .NET programs, and languages such as Python. Native programs are tested on x86-64 only. .NET programs
+run from a temporary copy with added debug information, so ones that check their own file may refuse to start.
+
+## Keys in Cilantro
 
 | Key | Action |
 |---|---|
@@ -66,7 +108,10 @@ Options: `--port N`, `--no-browser`.
 | `src/Ilforge.Core` | `IModule`, the contract between UI and engine |
 | `src/Ilforge.Engine` | Loading, IL, search, patching, decompiling, compiling |
 | `src/Ilforge.Desktop` | The desktop app (Avalonia) |
+| `src/Ilforge.Debug` | Debugging: drives GDB and netcoredbg, makes symbols from decompiled code |
+| `src/Ilforge.Terminal` | `coriander`, the terminal debugger |
 | `src/Ilforge.Web` | Local server and web UI |
 | `samples/CrackMe` | Test target |
 | `tests/Check` | Progress checker |
+| `tests/DebugCheck` | Debugs small native and .NET programs (Linux) |
 | `tests/DesktopCheck` | Drives the desktop app without a screen |

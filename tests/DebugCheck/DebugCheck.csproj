@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Ilforge.Debug/Ilforge.Debug.csproj" />
+    <ProjectReference Include="../../src/Ilforge.Terminal/Ilforge.Terminal.csproj" />
+    <ProjectReference Include="../../samples/CrackMe/CrackMe.csproj" ReferenceOutputAssembly="false" />
+    <None Include="target.c" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

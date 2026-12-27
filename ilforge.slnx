@@ -4,12 +4,15 @@
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/Ilforge.Core/Ilforge.Core.csproj" />
+    <Project Path="src/Ilforge.Debug/Ilforge.Debug.csproj" />
     <Project Path="src/Ilforge.Desktop/Ilforge.Desktop.csproj" />
     <Project Path="src/Ilforge.Engine/Ilforge.Engine.csproj" />
+    <Project Path="src/Ilforge.Terminal/Ilforge.Terminal.csproj" />
     <Project Path="src/Ilforge.Web/Ilforge.Web.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Check/Check.csproj" />
+    <Project Path="tests/DebugCheck/DebugCheck.csproj" />
     <Project Path="tests/DesktopCheck/DesktopCheck.csproj" />
   </Folder>
 </Solution>
