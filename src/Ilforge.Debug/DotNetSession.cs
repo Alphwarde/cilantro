@@ -3,9 +3,10 @@ using System.Text.RegularExpressions;
 
 namespace Ilforge.Debug;
 
-public sealed record DotNetFrame(int Level, string Function, string File, int Line, uint Token, int ILOffset);
+public sealed record DotNetFrame(int Level, string Function, string File, int Line, uint Token, int ILOffset, string Module);
+public sealed record DotNetThread(string Id, string Name, bool Current);
 public sealed record Variable(string Name, string Type, string Value);
-public sealed record DotNetBreakpoint(int Number, string File, int Line, string? Condition, string Label);
+public sealed record DotNetBreakpoint(int Number, string Module, string File, int Line, string? Condition, string Label);
 
 /// <summary>Debugs .NET programs through netcoredbg, showing decompiled C#.</summary>
 public sealed partial class DotNetSession : IDisposable
@@ -19,9 +20,20 @@ public sealed partial class DotNetSession : IDisposable
     string? runFolder;
     MiClient? client;
     int lastBreakpoint;
+    string stoppedThread = "";
     bool alive;
 
-    public DebugCopy Copy { get; }
+    readonly List<DebugCopy> copies = [];
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> modules = new(); // netcoredbg's id -> name
+    readonly Action<string> say;
+    string? thread; // chosen by the user, until the program moves
+
+    /// <summary>The program's main file.</summary>
+    public DebugCopy Copy => copies[0];
+    /// <summary>The main file and every library that is decompiled too.</summary>
+    public IReadOnlyList<DebugCopy> Copies => copies;
+    /// <summary>Exceptions to stop at as soon as they are thrown. "*" is all of them.</summary>
+    public HashSet<string> Catches { get; } = [];
     public bool Alive => alive;
     public string Arguments { get; set; } = "";
     public IReadOnlyList<DotNetBreakpoint> Breakpoints => breakpoints;
@@ -33,15 +45,58 @@ public sealed partial class DotNetSession : IDisposable
         return File.Exists(dll) && File.Exists(Path.ChangeExtension(dll, ".runtimeconfig.json")) ? dll : null;
     }
 
-    public DotNetSession(string dll, Action? working = null)
+    /// <param name="say">Told about slow work and about libraries that have to be left out.</param>
+    public DotNetSession(string dll, Action<string>? say = null)
     {
+        this.say = say ?? (_ => { });
         folder = Path.GetDirectoryName(Path.GetFullPath(dll))!;
         app = Path.GetFileNameWithoutExtension(dll);
         debugger = FindDebugger() ?? throw new DebuggerException("netcoredbg is needed for .NET programs. Run ./build in the cilantro folder to install it.");
         using (var config = JsonDocument.Parse(File.ReadAllText(Path.Combine(folder, app + ".runtimeconfig.json")), new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true }))
             selfContained = config.RootElement.TryGetProperty("runtimeOptions", out var o) && o.TryGetProperty("includedFrameworks", out _);
-        Copy = DebugCopy.For(dll, working);
+        copies.Add(Prepare(dll));
+        foreach (var name in OwnLibraries())
+            try { copies.Add(Prepare(Path.Combine(folder, name + ".dll"))); }
+            catch (DebuggerException e) { this.say($"{e.Message} It can run, but not be looked into."); }
     }
+
+    DebugCopy Prepare(string dll) => DebugCopy.For(dll, () => say($"Decompiling {Path.GetFileName(dll)}. This is only needed once..."));
+
+    /// <summary>Libraries built together with the program. Downloaded packages and .NET itself are left alone.</summary>
+    IEnumerable<string> OwnLibraries()
+    {
+        var file = Path.Combine(folder, app + ".deps.json");
+        if (!File.Exists(file)) return [];
+        var names = new HashSet<string>();
+        try
+        {
+            using var deps = JsonDocument.Parse(File.ReadAllText(file));
+            var own = deps.RootElement.GetProperty("libraries").EnumerateObject().Where(l => l.Value.GetProperty("type").GetString() == "project").Select(l => l.Name).ToHashSet();
+            foreach (var library in deps.RootElement.GetProperty("targets").EnumerateObject().SelectMany(t => t.Value.EnumerateObject()))
+                if (own.Contains(library.Name) && library.Value.TryGetProperty("runtime", out var files))
+                    foreach (var f in files.EnumerateObject()) names.Add(Path.GetFileNameWithoutExtension(f.Name));
+        }
+        catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException) { return []; }
+        names.Remove(app);
+        return names.Where(n => File.Exists(Path.Combine(folder, n + ".dll"))).Order();
+    }
+
+    /// <summary>Other .dll files next to the program, which AddLibrary can take.</summary>
+    public IEnumerable<string> OtherLibraries() =>
+        Directory.EnumerateFiles(folder, "*.dll").Select(f => Path.GetFileNameWithoutExtension(f)).Where(n => copies.All(c => c.Name != n)).Order();
+
+    /// <summary>Decompiles one more library. It counts from the next start.</summary>
+    public DebugCopy AddLibrary(string name)
+    {
+        if (name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) name = name[..^4];
+        if (copies.FirstOrDefault(c => c.Name == name) is { } known) return known;
+        if (name.Contains('/') || !File.Exists(Path.Combine(folder, name + ".dll"))) throw new DebuggerException($"There is no {name}.dll next to the program.");
+        var copy = Prepare(Path.Combine(folder, name + ".dll"));
+        copies.Add(copy);
+        return copy;
+    }
+
+    public DebugCopy? CopyOf(DotNetFrame frame) => copies.FirstOrDefault(c => c.Name == frame.Module);
 
     static string? FindDebugger()
     {
@@ -60,31 +115,36 @@ public sealed partial class DotNetSession : IDisposable
         runFolder = MakeRunFolder();
         var target = selfContained ? Shell.Quote(Path.Combine(runFolder, app)) : "dotnet " + Shell.Quote(Path.Combine(runFolder, app + ".dll"));
         client = new(debugger, ["--interpreter=mi", "--", "/bin/sh", "-c", $"exec {target} {TargetTerminal.Redirections()} {Arguments}"]);
+        client.News += r => { if (r.Class == "library-loaded") modules[r.Values.Get("id")] = Path.GetFileNameWithoutExtension(r.Values.Get("target-name")); };
         foreach (var b in breakpoints) Insert(b);
+        foreach (var c in Catches) client.Send("-break-exception-insert throw " + c);
         alive = true;
         var stop = Go("-exec-run");
         if (stop.Reason != "entry-point-hit") return stop;
         var frame = stop.Details["frame"];
-        if (stayAtEntry || breakpoints.Any(b => b.File == frame.Get("fullname") && b.Line == frame.Int("line"))) return stop;
+        if (stayAtEntry || breakpoints.Any(b => b.Module == app && b.File == frame.Get("fullname") && b.Line == frame.Int("line"))) return stop;
         return Continue();
     }
 
     /// <summary>
-    /// The program's folder again, but with our copy of the main file. The rest are links, so the program finds
+    /// The program's folder again, but with our copies of the files we decompiled. The rest are links, so the program finds
     /// everything it expects and nothing of the user's is written to.
     /// </summary>
     string MakeRunFolder()
     {
         var run = Directory.CreateTempSubdirectory("coriander-").FullName;
-        string[] replaced = [app + ".dll", app + ".pdb", app];
+        HashSet<string> replaced = [app, .. copies.SelectMany(c => new[] { c.Name + ".dll", c.Name + ".pdb" })];
         foreach (var item in new DirectoryInfo(folder).EnumerateFileSystemInfos())
         {
             if (replaced.Contains(item.Name) && item is not DirectoryInfo) continue;
             if (item is DirectoryInfo) Directory.CreateSymbolicLink(Path.Combine(run, item.Name), item.FullName);
             else File.CreateSymbolicLink(Path.Combine(run, item.Name), item.FullName);
         }
-        File.Copy(Copy.Dll, Path.Combine(run, app + ".dll"));
-        File.Copy(Copy.Pdb, Path.Combine(run, app + ".pdb"));
+        foreach (var c in copies)
+        {
+            File.Copy(c.Dll, Path.Combine(run, c.Name + ".dll"));
+            File.Copy(c.Pdb, Path.Combine(run, c.Name + ".pdb"));
+        }
         var launcher = Path.Combine(folder, app);
         if (File.Exists(launcher)) File.Copy(launcher, Path.Combine(run, app));
         return run;
@@ -104,12 +164,14 @@ public sealed partial class DotNetSession : IDisposable
     {
         var c = Client;
         c.ForgetStops();
+        thread = null;
         MiRecord? r;
         TargetTerminal.Lend();
         try { c.Send(command); r = c.WaitForStop(); }
         finally { TargetTerminal.TakeBack(); }
         if (r is null) throw Lost();
         var reason = r.Values.Get("reason");
+        stoppedThread = r.Values.Get("thread-id");
         if (reason.StartsWith("exited")) alive = false;
         return new(reason, !alive, r.Values);
     }
@@ -126,6 +188,7 @@ public sealed partial class DotNetSession : IDisposable
         client?.Dispose();
         client = null;
         ids.Clear();
+        modules.Clear();
         // Only our own links and copies: links are removed, never what they point to
         if (runFolder is not null && Directory.Exists(runFolder)) Directory.Delete(runFolder, true);
         runFolder = null;
@@ -133,30 +196,34 @@ public sealed partial class DotNetSession : IDisposable
 
     // ---------- breakpoints ----------
 
-    /// <summary>Where can be a method (Validate, KeyChecker.Validate, 0x06000003) or File.cs:12.</summary>
+    /// <summary>Where can be a method (Validate, KeyChecker.Validate, 0x06000003) or File.cs:12.
+    /// Library!Validate looks in one library only.</summary>
     public IReadOnlyList<DotNetBreakpoint> Break(string where, string? condition)
     {
-        var places = new List<(string File, int Line, string Label)>();
+        var places = new List<(string Module, string File, int Line, string Label)>();
+        var (within, place) = Within(where);
+        where = place;
         if (FileAndLine().Match(where) is { Success: true } m)
         {
             var wanted = m.Groups[1].Value.Replace('/', '\\');
-            var files = Copy.Files.Where(f => f.Replace('/', '\\') is var n && (n == wanted || n.EndsWith('\\' + wanted, StringComparison.OrdinalIgnoreCase))).ToList();
+            var files = within.SelectMany(c => c.Files.Select(f => (Copy: c, File: f)))
+                .Where(x => x.File.Replace('/', '\\') is var n && (n == wanted || n.EndsWith('\\' + wanted, StringComparison.OrdinalIgnoreCase))).ToList();
+            if (files.Count(x => x.File.Replace('/', '\\') == wanted) == 1) files.RemoveAll(x => x.File.Replace('/', '\\') != wanted);
             if (files.Count == 0) throw new DebuggerException($"No file called {m.Groups[1].Value}. The command files lists them.");
-            if (files.Count > 1) throw new DebuggerException("Several files match: " + string.Join(", ", files));
-            places.Add((files[0], int.Parse(m.Groups[2].Value), ""));
+            if (files.Count > 1) throw new DebuggerException("Several files match: " + string.Join(", ", files.Select(x => $"{x.Copy.Name}!{x.File}")));
+            places.Add((files[0].Copy.Name, files[0].File, int.Parse(m.Groups[2].Value), ""));
         }
         else
         {
-            var found = Copy.Methods.Where(x => Numbers.Parse(where) is { } token ? x.Token == token
-                : x.Name == where || $"{x.Type}.{x.Name}" == where || $"{x.Type}.{x.Name}".EndsWith("." + where)).ToList();
+            var found = FindMethods(within, where);
             if (found.Count == 0) throw new DebuggerException($"No method called {where}. The command methods lists them.");
             if (found.Count > 20) throw new DebuggerException($"{found.Count} methods are called {where}. Add the type, like Type.{where}.");
-            places.AddRange(found.Select(x => (x.File, x.Line, $"{x.Type}.{x.Name}")));
+            places.AddRange(found.Select(x => (x.Copy.Name, x.Method.File, x.Method.Line, $"{x.Method.Type}.{x.Method.Name}")));
         }
         var added = new List<DotNetBreakpoint>();
         foreach (var p in places.Distinct())
         {
-            var b = new DotNetBreakpoint(++lastBreakpoint, p.File, p.Line, condition, p.Label);
+            var b = new DotNetBreakpoint(++lastBreakpoint, p.Module, p.File, p.Line, condition, p.Label);
             if (alive) Insert(b);
             breakpoints.Add(b);
             added.Add(b);
@@ -164,12 +231,35 @@ public sealed partial class DotNetSession : IDisposable
         return added;
     }
 
+    /// <summary>Splits "Library!place" into where to look and what for.</summary>
+    public (IReadOnlyList<DebugCopy> Copies, string Place) Within(string text)
+    {
+        int mark = text.IndexOf('!');
+        if (mark < 1) return (copies, text);
+        var name = text[..mark];
+        return ([copies.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) ?? throw new DebuggerException($"{name} is not decompiled. The command lib adds it.")], text[(mark + 1)..]);
+    }
+
+    /// <summary>Methods by name, Type.name or token. A token alone means the main file, since every library has its own.</summary>
+    public static List<(DebugCopy Copy, MethodLocation Method)> FindMethods(IReadOnlyList<DebugCopy> within, string where) =>
+        Numbers.Parse(where) is { } token ? [.. within[0].Methods.Where(m => m.Token == token).Select(m => (within[0], m))]
+        : [.. within.SelectMany(c => c.Methods.Select(m => (c, m))).Where(x => x.m.Name == where || $"{x.m.Type}.{x.m.Name}" is var full && (full == where || full.EndsWith("." + where)))];
+
     void Insert(DotNetBreakpoint b)
     {
         // Slashes in a file name confuse netcoredbg's own parser, so give it the exact name in quotes
-        var r = client!.Send($"-break-insert -f {(b.Condition is { } c ? "-c " + MiClient.Quote(c) + " " : "")}{MiClient.Quote($"{b.File}:{b.Line}")}");
+        var r = client!.Send($"-break-insert -f {(b.Condition is { } c ? "-c " + MiClient.Quote(c) + " " : "")}{MiClient.Quote($"{b.Module}.dll!{b.File}:{b.Line}")}");
         ids[b.Number] = r.Values["bkpt"].Get("number");
     }
+
+    /// <summary>Stops when this exception is thrown, even if the program handles it. "*" is every exception.</summary>
+    public void Catch(string exception)
+    {
+        if (!ExceptionName().IsMatch(exception)) throw new DebuggerException("Give the full name of an exception, like System.FormatException, or * for all.");
+        if (Catches.Add(exception) && alive) client!.Send("-break-exception-insert throw " + exception);
+    }
+
+    [GeneratedRegex(@"^(\*|[\w.+`]+)$")] private static partial Regex ExceptionName();
 
     public bool Delete(int number)
     {
@@ -183,15 +273,27 @@ public sealed partial class DotNetSession : IDisposable
     // ---------- looking ----------
 
     public IReadOnlyList<DotNetFrame> Frames(int most) =>
-        [.. Client.Send($"-stack-list-frames 0 {most - 1}").Values["stack"].Items.Select(i => ToFrame(i.Value))];
+        [.. Client.Send($"-stack-list-frames 0 {most - 1}{OnThread}").Values["stack"].Items.Select(i => ToFrame(i.Value))];
 
-    static DotNetFrame ToFrame(MiValue f) => new(f.Int("level"), f.Get("func"), f.Get("fullname") is { Length: > 0 } n ? n : f.Get("file"), f.Int("line"),
-        (uint)f["clr-addr"].Address("method-token"), f["clr-addr"].Int("il-offset"));
+    string OnThread => thread is null ? "" : " --thread " + thread;
+
+    public IReadOnlyList<DotNetThread> Threads()
+    {
+        var r = Client.Send("-thread-info").Values;
+        var current = thread ?? stoppedThread;
+        return [.. r["threads"].Items.Select(i => new DotNetThread(i.Value.Get("id"), i.Value.Get("name"), i.Value.Get("id") == current))];
+    }
+
+    /// <summary>Looks at another thread, until the program moves again.</summary>
+    public void SelectThread(string id) => thread = Threads().Any(t => t.Id == id) ? id : throw new DebuggerException($"There is no thread {id}.");
+
+    DotNetFrame ToFrame(MiValue f) => new(f.Int("level"), f.Get("func"), f.Get("fullname") is { Length: > 0 } n ? n : f.Get("file"), f.Int("line"),
+        (uint)f["clr-addr"].Address("method-token"), f["clr-addr"].Int("il-offset"), modules.GetValueOrDefault(f["clr-addr"].Get("module-id"), ""));
 
     public IReadOnlyList<Variable> Locals(int frame = 0)
     {
         var result = new List<Variable>();
-        foreach (var (_, v) in Client.Send($"-stack-list-variables --frame {frame} --all-values").Values["variables"].Items)
+        foreach (var (_, v) in Client.Send($"-stack-list-variables --frame {frame}{OnThread} --all-values").Values["variables"].Items)
             result.Add(new(v.Get("name"), v.Get("type"), v.Get("value")));
         return result;
     }
@@ -216,7 +318,7 @@ public sealed partial class DotNetSession : IDisposable
     }
 
     // netcoredbg takes the frame for the expression unless it comes last
-    static string Create(string expression, int frame) => $"-var-create - * {MiClient.Quote(expression)} --frame {frame}";
+    string Create(string expression, int frame) => $"-var-create - * {MiClient.Quote(expression)} --frame {frame}{OnThread}";
 
     /// <summary>netcoredbg can't read the length or the characters of a string, so do it here.</summary>
     Variable? StringPart(string expression, int frame)

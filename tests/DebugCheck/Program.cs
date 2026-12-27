@@ -11,8 +11,10 @@ while (!File.Exists(Path.Combine(root, "Directory.Build.props")))
     root = Path.GetDirectoryName(root) ?? throw new Exception("Run this from inside the repo.");
 var config = AppContext.BaseDirectory.Contains("/Release/") ? "Release" : "Debug";
 var crackMe = Path.Combine(root, "samples/CrackMe/bin", config, "net10.0/CrackMe.dll");
+var withLibrary = Path.Combine(root, "samples/WithLibrary/App/bin", config, "net10.0/App.dll");
 var work = Directory.CreateTempSubdirectory("debugcheck-").FullName;
 Environment.SetEnvironmentVariable("XDG_CACHE_HOME", work); // don't use or fill the real cache
+Environment.SetEnvironmentVariable("XDG_STATE_HOME", work);
 
 int failed = 0;
 try
@@ -115,6 +117,52 @@ try
         s.Assign("i", "6");
         Assert(s.Evaluate("i").Value.Value == "6", "changing a variable");
         Assert(s.Delete(1) && !s.Delete(1) && s.Continue().Exited, "without the breakpoint it should finish");
+    });
+    Task(".net library", () =>
+    {
+        using var s = new DotNetSession(withLibrary);
+        Assert(s.Copies.Select(c => c.Name).SequenceEqual(["App", "Lib"]), "the program's own library should be decompiled too");
+        Assert(s.Break("Lib!Triple", null)[0].Module == "Lib", "a breakpoint in the library");
+        s.Run(false);
+        var f = s.Frames(5);
+        Assert(f[0].Module == "Lib" && f[1].Module == "App" && s.CopyOf(f[0])!.Source(f[0].File)![f[0].Line - 1].Contains("x * 3"), "should stop in the library's code");
+        s.Take(Step.Out);
+        Assert(s.Frames(1)[0].Module == "App", "and come back");
+    });
+    Task(".net exceptions", () =>
+    {
+        using var s = new DotNetSession(withLibrary);
+        s.Catch("System.FormatException");
+        var stop = s.Run(false);
+        Assert(stop.Reason == "exception-received" && stop.Details.Get("exception-name") == "System.FormatException", "should stop at a handled exception");
+        Assert(s.Continue().Exited, "and only there");
+    });
+    Task(".net threads", () =>
+    {
+        using var s = new DotNetSession(withLibrary);
+        s.Break("Meet", null);
+        s.Run(false);
+        var threads = s.Threads();
+        Assert(threads.Count(t => t.Current) == 1, "one thread is the current one");
+        bool found = false;
+        foreach (var t in threads.Where(t => !t.Current))
+        {
+            s.SelectThread(t.Id);
+            if (s.Frames(20).FirstOrDefault(f => f.Function.Contains("Work")) is not { } f) continue;
+            found |= s.Locals(f.Level).FirstOrDefault(v => v.Value == "77") is { } inside && s.Evaluate(inside.Name, f.Level).Value.Value == "77";
+        }
+        Assert(found, "the other thread's variables should be readable");
+        Assert(s.Continue().Exited, "should finish");
+    });
+    Task("save and restore", () =>
+    {
+        Coriander("-e", "b Validate if key.Length > 3", "-e", "display key", "-e", "catch System.FormatException", "-e", "save", crackMe);
+        var text = Coriander("-e", "restore", "-e", "run", crackMe, "abcdefg");
+        foreach (var part in new[] { "There are saved breakpoints", "if key.Length > 3", "── display", "Breakpoint" }) Assert(text.Contains(part), $".NET should show {part}");
+        var plain = Gcc("plain", "-g -O0");
+        Coriander("-e", "b check if counter == 0", "-e", "display counter", "-e", "save", plain);
+        text = Coriander("-e", "restore", "-e", "run", plain);
+        foreach (var part in new[] { "── display", "counter = 0", "Breakpoint 1\n" }) Assert(text.Contains(part), $"native should show {part}");
     });
     Task("terminal", () =>
     {

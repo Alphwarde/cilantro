@@ -82,11 +82,14 @@ Cilantro, this **runs the program**, so open programs you don't trust in a virtu
 |---|---|
 | `locals`, `il`, `list` | Variables, IL and decompiled code |
 | `methods`, `files` | Find what to stop at |
+| `lib` | Look inside a downloaded library too. The program's own libraries are included already |
+| `catch` | Stop as soon as an exception is thrown, even a handled one |
+| `threads`, `thread` | See what the other threads are doing |
 
-`help` lists everything. `-e "command"`, `-x file` and `--batch` run commands from a script.
+`display` shows a value after every stop, and `save` / `restore` keep breakpoints and displays for next time.
+`Library!Method` picks a library when a name exists in several. `help` lists everything. `-e "command"`, `-x file` and `--batch` run commands from a script.
 
-**Not supported yet:** stepping into a .NET program's own libraries (only its main `.dll` is
-decompiled), attaching to running .NET programs, single-file .NET apps, registers and memory
+**Not supported yet:** attaching to running .NET programs, single-file .NET apps, registers and memory
 of .NET programs, and languages such as Python. Native programs are tested on x86-64 only. .NET programs
 run from a temporary copy with added debug information, so ones that check their own file may refuse to start.
 
@@ -111,7 +114,7 @@ run from a temporary copy with added debug information, so ones that check their
 | `src/Ilforge.Debug` | Debugging: drives GDB and netcoredbg, makes symbols from decompiled code |
 | `src/Ilforge.Terminal` | `coriander`, the terminal debugger |
 | `src/Ilforge.Web` | Local server and web UI |
-| `samples/CrackMe` | Test target |
+| `samples` | Test targets |
 | `tests/Check` | Progress checker |
 | `tests/DebugCheck` | Debugs small native and .NET programs (Linux) |
 | `tests/DesktopCheck` | Drives the desktop app without a screen |

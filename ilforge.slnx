@@ -1,6 +1,8 @@
 <Solution>
   <Folder Name="/samples/">
     <Project Path="samples/CrackMe/CrackMe.csproj" />
+    <Project Path="samples/WithLibrary/App/App.csproj" />
+    <Project Path="samples/WithLibrary/Lib/Lib.csproj" />
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/Ilforge.Core/Ilforge.Core.csproj" />

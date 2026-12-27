@@ -57,7 +57,7 @@ try
         var arguments = string.Join(' ', args.Skip(at + 1).Select(Shell.Quote));
         if (DotNetSession.FindDll(path) is { } dll)
         {
-            shell = new DotNetShell(new DotNetSession(dll, () => Console.WriteLine($"Decompiling {Path.GetFileName(dll)}. This is only needed once...")), arguments);
+            shell = new DotNetShell(new DotNetSession(dll, m => Console.WriteLine(Ui.Clean(m))), arguments);
             Console.WriteLine($"{Ui.Bold(Ui.Clean(Path.GetFileName(dll)))}  .NET. Type {Ui.Accent("start")}, or {Ui.Accent("help")}.");
         }
         else if (Elf.IsElf(path))
@@ -81,6 +81,7 @@ using (shell)
     using var terminate = System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGTERM, Leave);
     var words = shell.Commands.SelectMany(c => c.Names).Append("help").Append("quit").Order().ToList();
     var editor = new LineEditor(Path.Combine(DebugCopy.CacheFolder, "history"));
+    shell.Remember(attach is null ? Path.GetFullPath(args[at]) : null);
     foreach (var c in commands)
     {
         Console.WriteLine($"{Ui.Accent("coriander")}> {Ui.Clean(c)}");

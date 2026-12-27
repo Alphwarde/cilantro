@@ -42,6 +42,7 @@ sealed class NativeShell : DebugShell
             new(["write"], "address \"text\" | hex", "Change memory", Write),
             new(["search"], "\"text\" | 0xnumber | hex", "Find something in memory", Search),
             new(["vmmap"], "[address or name]", "Memory layout", Maps),
+            .. Shared(),
             new(["checksec"], "", "The program's protections", _ => CheckSec()),
             new(["got"], "", "Imported functions and where they point", _ => Got()),
             new(["canary"], "", "The stack canary", _ => Canary()),
@@ -49,6 +50,8 @@ sealed class NativeShell : DebugShell
         ];
     }
 
+    protected override string ValueOf(string expression) => Ui.Clean(s.Evaluate(expression));
+    protected override IEnumerable<string> BreakpointCommands() => s.BreakpointCommands();
     public override void Interrupt() => s.Interrupt();
     public override void Dispose() => s.Dispose();
 
@@ -115,6 +118,7 @@ sealed class NativeShell : DebugShell
         Source();
         Ui.Section("stack");
         Pointers(s.Address("$sp"), 8);
+        Watched();
         Ui.Section("trace");
         Trace(6);
         Console.WriteLine(Ui.Accent(new string('─', Ui.Width)));

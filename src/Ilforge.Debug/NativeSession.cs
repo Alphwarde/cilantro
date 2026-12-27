@@ -70,6 +70,18 @@ public sealed class NativeSession : IDisposable
     /// <summary>True if the last command made the target run, so its stop has to be waited for.</summary>
     public bool TookOff => gdb.Running || gdb.StopWaiting;
 
+    /// <summary>The breakpoints as commands that set them again.</summary>
+    public IEnumerable<string> BreakpointCommands()
+    {
+        foreach (var (_, b) in gdb.Send("-break-list").Values["BreakpointTable"]["body"].Items)
+        {
+            if (b.Get("disp") == "del" || b.Get("original-location") is not { Length: > 0 } place) continue;
+            var type = b.Get("type");
+            var command = type switch { "breakpoint" => "break", "hw breakpoint" => "hbreak", _ => null };
+            if (command is not null) yield return $"{command} {place}{(b.Has("cond") ? " if " + b.Get("cond") : "")}";
+        }
+    }
+
     // ---------- running ----------
 
     public Stop Run()

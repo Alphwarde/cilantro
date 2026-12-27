@@ -25,22 +25,31 @@ sealed class DotNetShell : DebugShell
             new(["step", "s"], "", "Next line, into calls", _ => Show(s.Take(Step.Into)), true),
             new(["finish", "fin"], "", "Run until this method returns", _ => Show(s.Take(Step.Out))),
             new(["kill"], "", "End the program", _ => s.End()),
-            new(["b", "break"], "place [if condition]", "Stop at Method, Type.Method, 0x06000003 or File.cs:12", Break),
+            new(["b", "break"], "place [if condition]", "Stop at Method, Type.Method, 0x06000003, File.cs:12 or Library!Method", Break),
             new(["bl"], "", "List breakpoints", _ => List()),
             new(["delete", "d"], "number", "Remove a breakpoint", a => { if (!int.TryParse(a, out var n) || !s.Delete(n)) throw new DebuggerException("There is no such breakpoint."); }),
+            new(["catch"], "[exception]", "Stop as soon as an exception is thrown", Catch),
+            new(["uncatch"], "", "Only stop at unhandled ones. Counts from the next start", _ => s.Catches.Clear()),
             new(["context", "ctx"], "", "Show the live view again", _ => Context()),
             new(["locals"], "", "Variables in this method", _ => Locals()),
             new(["p"], "expression", "Work out a value, like key.Length or Secret[1] ^ 0x42", Print),
             new(["set"], "name = value", "Change a variable", Set),
             new(["bt"], "", "How it got here", _ => Trace(30)),
             new(["frame", "f"], "number", "Look at another method in the trace", a => { frame = int.TryParse(a, out var n) ? n : 0; Context(); }),
+            new(["threads"], "", "List threads", _ => Threads()),
+            new(["thread", "t"], "id", "Look at another thread", a => { s.SelectThread(a); frame = 0; Context(); }),
+            .. Shared(),
             new(["il"], "[lines]", "The IL around here", a => IL(int.TryParse(a, out var n) ? n : 12)),
             new(["list", "l"], "[Method or File.cs]", "Decompiled code", Source),
             new(["methods"], "[text]", "Find methods", Methods),
-            new(["files"], "", "Decompiled files", _ => { foreach (var f in s.Copy.Files) Console.WriteLine(Ui.Clean(f)); }),
+            new(["files"], "", "Decompiled files", _ => { foreach (var c in s.Copies) foreach (var f in c.Files) Console.WriteLine(Ui.Dim(Ui.Clean(c.Name) + "!") + Ui.Clean(f)); }),
+            new(["lib"], "[name]", "Decompile another library too, or list them", Library),
         ];
     }
 
+    protected override string ValueOf(string expression) => Value(s.Evaluate(expression, frame).Value);
+    protected override IEnumerable<string> BreakpointCommands() =>
+        [.. s.Copies.Skip(1).Select(c => "lib " + c.Name), .. s.Breakpoints.Select(b => $"b {b.Module}!{b.File}:{b.Line}{(b.Condition is null ? "" : " if " + b.Condition)}"), .. s.Catches.Select(c => "catch " + c)];
     public override void Interrupt() => s.Interrupt();
     public override void Dispose() => s.Dispose();
     public override void Other(string line) => throw new DebuggerException($"There is no command '{line.Split(' ')[0]}' for .NET programs. Type help for the list.");
@@ -59,6 +68,8 @@ sealed class DotNetShell : DebugShell
             Console.WriteLine(Ui.Good($"The program finished with exit code {(d.Get("exit-code") is { Length: > 0 } c ? c : "0")}."));
             return;
         }
+        // Exceptions are often thrown deep inside .NET. Show the program's own code that led there
+        if (stop.Reason == "exception-received") frame = s.Frames(30).FirstOrDefault(f => s.CopyOf(f) is not null && f.Line > 0)?.Level ?? 0;
         Context();
         if (stop.Reason == "breakpoint-hit") Console.WriteLine("Breakpoint");
         else if (stop.Reason == "exception-received") Console.WriteLine(Ui.Bad(Ui.Clean($"{(d.Get("exception-stage") == "unhandled" ? "Unhandled " : "")}{d.Get("exception-name")}: {d.Get("exception")}")));
@@ -71,16 +82,17 @@ sealed class DotNetShell : DebugShell
         var frames = s.Frames(30);
         if (frames.FirstOrDefault(f => f.Level == frame) is { } f)
         {
-            if (s.Copy.Source(f.File) is { } lines && f.Line > 0)
+            if (s.CopyOf(f)?.Source(f.File) is { } lines && f.Line > 0)
             {
                 Ui.Section($"code: {Ui.Clean(f.File)}:{f.Line}");
                 Lines(lines, f.Line - 5, 11, f.Line);
                 if (f.Token != 0) { Ui.Section("il"); IL(7); }
             }
-            else Console.WriteLine(Ui.Dim("This is code outside the program, so there is nothing decompiled to show. finish returns to it."));
+            else Console.WriteLine(Ui.Dim(f.Module != "" && s.OtherLibraries().Contains(f.Module) ? $"This is in {Ui.Clean(f.Module)}.dll. To look inside: lib {Ui.Clean(f.Module)}, then run again." : "This is code outside the program, so there is nothing decompiled to show. finish returns to it."));
         }
         Ui.Section("variables");
         try { Locals(); } catch (DebuggerException) { Console.WriteLine(Ui.Dim("not available here")); }
+        Watched();
         Ui.Section("trace");
         Trace(6);
         Console.WriteLine(Ui.Accent(new string('─', Ui.Width)));
@@ -95,7 +107,7 @@ sealed class DotNetShell : DebugShell
     void IL(int count)
     {
         var f = s.Frames(30).FirstOrDefault(f => f.Level == frame) ?? throw new DebuggerException("There is no code here.");
-        var (lines, current) = s.Copy.IL(f.Token, f.ILOffset, count / 3, count - count / 3 - 1);
+        var (lines, current) = s.CopyOf(f)?.IL(f.Token, f.ILOffset, count / 3, count - count / 3 - 1) ?? throw new DebuggerException("There is no decompiled code here.");
         for (int i = 0; i < lines.Count; i++)
         {
             var text = $"{lines[i].OpCode,-10} {Ui.Cut(Ui.Clean(lines[i].Operand), Ui.Width - 24)}";
@@ -146,7 +158,31 @@ sealed class DotNetShell : DebugShell
         foreach (var b in s.Break(condition < 0 ? a : a[..condition].Trim(), condition < 0 ? null : a[(condition + 4)..].Trim())) Describe(b);
     }
 
-    static void Describe(DotNetBreakpoint b) => Console.WriteLine($"Breakpoint {b.Number}: {Ui.Clean(b.File)}:{b.Line}{(b.Label == "" ? "" : "  " + Ui.Clean(b.Label))}{(b.Condition is null ? "" : "  if " + Ui.Clean(b.Condition))}");
+    void Catch(string a)
+    {
+        s.Catch(a == "" ? "*" : a);
+        Console.WriteLine($"Stops when {(a is "" or "*" ? "any exception" : Ui.Clean(a))} is thrown.");
+    }
+
+    void Threads()
+    {
+        foreach (var t in s.Threads()) Console.WriteLine($"{(t.Current ? Ui.Accent("▶") : " ")} {t.Id}  {Ui.Clean(t.Name)}");
+    }
+
+    void Library(string a)
+    {
+        if (a != "")
+        {
+            Console.WriteLine($"{Ui.Clean(s.AddLibrary(a).Name)} is decompiled.{(s.Alive ? " It counts from the next start." : "")}");
+            return;
+        }
+        foreach (var c in s.Copies) Console.WriteLine($"{Ui.Good("✓")} {Ui.Clean(c.Name)}");
+        var others = s.OtherLibraries().ToList();
+        foreach (var o in others.Take(40)) Console.WriteLine($"  {Ui.Dim(Ui.Clean(o))}");
+        if (others.Count > 40) Console.WriteLine($"  …and {others.Count - 40} more");
+    }
+
+    static void Describe(DotNetBreakpoint b) => Console.WriteLine($"Breakpoint {b.Number}: {Ui.Dim(Ui.Clean(b.Module) + "!")}{Ui.Clean(b.File)}:{b.Line}{(b.Label == "" ? "" : "  " + Ui.Clean(b.Label))}{(b.Condition is null ? "" : "  if " + Ui.Clean(b.Condition))}");
 
     void List()
     {
@@ -165,21 +201,25 @@ sealed class DotNetShell : DebugShell
         if (a == "")
         {
             var f = s.Frames(30).FirstOrDefault(f => f.Level == frame);
-            if (f is null || s.Copy.Source(f.File) is not { } here) throw new DebuggerException("There is no decompiled code here.");
+            if (f is null || s.CopyOf(f)?.Source(f.File) is not { } here) throw new DebuggerException("There is no decompiled code here.");
             Lines(here, f.Line - 15, 31, f.Line);
             return;
         }
-        if (s.Copy.Files.FirstOrDefault(f => f.Replace('\\', '/') is var n && (n == a.Replace('\\', '/') || n.EndsWith("/" + a.Replace('\\', '/')))) is { } file) { Lines(s.Copy.Source(file)!, 1, int.MaxValue - 1, 0); return; }
-        var m = s.Copy.Methods.FirstOrDefault(m => m.Name == a || $"{m.Type}.{m.Name}".EndsWith("." + a) || Numbers.Parse(a) == m.Token) ?? throw new DebuggerException($"No method or file called {a}.");
+        var (within, name) = s.Within(a);
+        var wanted = name.Replace('\\', '/');
+        foreach (var c in within)
+            if (c.Files.FirstOrDefault(f => f.Replace('\\', '/') is var n && (n == wanted || n.EndsWith("/" + wanted))) is { } file) { Lines(c.Source(file)!, 1, int.MaxValue - 1, 0); return; }
+        if (DotNetSession.FindMethods(within, name) is not [var (copy, m), ..]) throw new DebuggerException($"No method or file called {a}.");
         Console.WriteLine(Ui.Dim($"{Ui.Clean(m.File)}:{m.Line}"));
-        Lines(s.Copy.Source(m.File)!, m.Line - 3, 30, m.Line);
+        Lines(copy.Source(m.File)!, m.Line - 3, 30, m.Line);
     }
 
     void Methods(string a)
     {
-        var found = s.Copy.Methods.Where(m => $"{m.Type}.{m.Name}".Contains(a, StringComparison.OrdinalIgnoreCase)).ToList();
+        var (within, name) = s.Within(a);
+        var found = within.SelectMany(c => c.Methods.Select(m => (c, m))).Where(x => $"{x.m.Type}.{x.m.Name}".Contains(name, StringComparison.OrdinalIgnoreCase)).ToList();
         if (found.Count == 0) Console.WriteLine("None.");
-        foreach (var m in found.Take(200)) Console.WriteLine($"{Ui.Dim($"0x{m.Token:x8}")}  {Ui.Clean($"{m.Type}.{m.Name}")}");
+        foreach (var (c, m) in found.Take(200)) Console.WriteLine($"{Ui.Dim($"{Ui.Clean(c.Name)}!0x{m.Token:x8}")}  {Ui.Clean($"{m.Type}.{m.Name}")}");
         if (found.Count > 200) Console.WriteLine($"…and {found.Count - 200} more. Add some text to narrow it down.");
     }
 }

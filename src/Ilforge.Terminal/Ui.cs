@@ -175,6 +175,73 @@ abstract class DebugShell : IDisposable
     public abstract void Dispose();
     public abstract string Footer { get; }
 
+    readonly List<string> watched = [];
+    string? saved;
+
+    protected abstract string ValueOf(string expression);
+    /// <summary>Commands that set the breakpoints again.</summary>
+    protected abstract IEnumerable<string> BreakpointCommands();
+
+    protected IEnumerable<Command> Shared() =>
+    [
+        new(["display"], "expression", "Show a value after every stop", a =>
+        {
+            if (a == "") throw new Debug.DebuggerException("Use: display expression");
+            if (!watched.Contains(a)) watched.Add(a);
+            Watched();
+        }),
+        new(["undisplay"], "[number]", "Stop showing one, or all of them", a =>
+        {
+            if (a == "") watched.Clear();
+            else if (int.TryParse(a, out var n) && n >= 1 && n <= watched.Count) watched.RemoveAt(n - 1);
+            else throw new Debug.DebuggerException("There is no such number.");
+        }),
+        new(["save"], "", "Keep the breakpoints and displays for next time", _ => Save()),
+        new(["restore"], "", "Bring back the saved ones", _ => Restore()),
+    ];
+
+    protected void Watched()
+    {
+        if (watched.Count == 0) return;
+        Ui.Section("display");
+        for (int i = 0; i < watched.Count; i++)
+        {
+            string value;
+            try { value = ValueOf(watched[i]); }
+            catch (Debug.DebuggerException) { value = Ui.Dim("not available here"); }
+            Console.WriteLine($"{Ui.Dim($"{i + 1}")} {Ui.Bold(Ui.Clean(watched[i]))} = {value}");
+        }
+    }
+
+    /// <summary>Notes which program this is, and says so if something was saved for it.</summary>
+    public void Remember(string? program)
+    {
+        if (program is null) return;
+        var state = Environment.GetEnvironmentVariable("XDG_STATE_HOME") is { Length: > 0 } x ? x : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local/state");
+        var id = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(program)))[..16];
+        saved = Path.Combine(state, "coriander", $"{Path.GetFileName(program)}-{id}");
+        if (File.Exists(saved)) Console.WriteLine($"There are saved breakpoints. {Ui.Accent("restore")} brings them back.");
+    }
+
+    void Save()
+    {
+        if (saved is null) throw new Debug.DebuggerException("Only possible for a program opened from a file.");
+        List<string> lines = [.. BreakpointCommands(), .. watched.Select(w => "display " + w)];
+        Directory.CreateDirectory(Path.GetDirectoryName(saved)!);
+        File.WriteAllLines(saved, lines);
+        Console.WriteLine($"Saved {lines.Count}.");
+    }
+
+    void Restore()
+    {
+        if (saved is null || !File.Exists(saved)) throw new Debug.DebuggerException("Nothing is saved for this program.");
+        foreach (var line in File.ReadAllLines(saved))
+            if (line.StartsWith("display ")) { if (!watched.Contains(line[8..])) watched.Add(line[8..]); }
+            else
+                try { Execute(line); }
+                catch (Debug.DebuggerException e) { Ui.Error($"{line}: {e.Message}"); }
+    }
+
     public void Execute(string line)
     {
         line = line.Trim();

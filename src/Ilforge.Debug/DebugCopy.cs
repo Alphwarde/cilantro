@@ -29,6 +29,8 @@ public sealed class DebugCopy
     readonly ModuleDefMD module;
     readonly Dictionary<string, string[]> sources;
 
+    /// <summary>The file name without its extension.</summary>
+    public string Name { get; }
     public string Dll { get; }
     public string Pdb { get; }
     public IReadOnlyList<MethodLocation> Methods { get; }
@@ -62,6 +64,7 @@ public sealed class DebugCopy
 
     DebugCopy(string folder, string name)
     {
+        Name = name;
         Dll = Path.Combine(folder, name + ".dll");
         Pdb = Path.Combine(folder, name + ".pdb");
         sources = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(Path.Combine(folder, "sources.json")))!
@@ -87,6 +90,8 @@ public sealed class DebugCopy
     static SequencePoint? FirstPoint(MethodDef m)
     {
         var body = Body(m);
+        // Debug builds start with an instruction that does nothing, for the opening brace. The line after it is more use
+        if (body == m && m.Body?.Instructions is [{ OpCode.Code: Code.Nop }, { SequencePoint: { StartLine: not Hidden } second }, ..]) return second;
         var points = body.Body?.Instructions.Select(i => i.SequencePoint).Where(p => p is not null && p.StartLine != Hidden).ToList() ?? [];
         // The start of MoveNext runs again after every await or yield, so use the first real line instead
         return (body != m ? points.Where(p => p.StartLine > points[0].StartLine).MinBy(p => p.StartLine) : null) ?? points.FirstOrDefault();
