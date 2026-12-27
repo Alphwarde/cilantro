@@ -13,6 +13,7 @@
   <ItemGroup>
     <ProjectReference Include="../Ilforge.Core/Ilforge.Core.csproj" />
     <ProjectReference Include="../Ilforge.Engine/Ilforge.Engine.csproj" />
+    <ProjectReference Include="../Ilforge.Debug/Ilforge.Debug.csproj" />
     <InternalsVisibleTo Include="DesktopCheck" />
   </ItemGroup>
 </Project>

@@ -38,10 +38,11 @@ public sealed class DebugCopy
     public static string CacheFolder => Path.Combine(
         Environment.GetEnvironmentVariable("XDG_CACHE_HOME") is { Length: > 0 } x ? x : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache"), "coriander");
 
+    /// <param name="contents">Used instead of what is in the file, for a program with unsaved patches.</param>
     /// <param name="working">Called if the copy has to be made, which can take a while.</param>
-    public static DebugCopy For(string path, Action? working = null)
+    public static DebugCopy For(string path, Action? working = null, byte[]? contents = null)
     {
-        var bytes = File.ReadAllBytes(path);
+        var bytes = contents ?? File.ReadAllBytes(path);
         var name = Path.GetFileNameWithoutExtension(path);
         var folder = Path.Combine(CacheFolder, "symbols", $"{name}-{FormatVersion}-{Convert.ToHexStringLower(SHA256.HashData(bytes))[..24]}");
         if (!File.Exists(Path.Combine(folder, "sources.json")))
@@ -95,6 +96,18 @@ public sealed class DebugCopy
         var points = body.Body?.Instructions.Select(i => i.SequencePoint).Where(p => p is not null && p.StartLine != Hidden).ToList() ?? [];
         // The start of MoveNext runs again after every await or yield, so use the first real line instead
         return (body != m ? points.Where(p => p.StartLine > points[0].StartLine).MinBy(p => p.StartLine) : null) ?? points.FirstOrDefault();
+    }
+
+    /// <summary>
+    /// The line for a piece of a method's IL. Lines can start a little later here than in other decompiled code (see
+    /// CorrectLines), so any that starts inside the piece will do, and otherwise the one the piece is part of.
+    /// </summary>
+    public (string File, int Line)? Locate(uint method, int start, int end)
+    {
+        if (module.ResolveToken(method) is not MethodDef { Body: { } body }) return null;
+        var points = body.Instructions.Where(i => i.SequencePoint is { StartLine: not Hidden }).ToList();
+        var found = points.FirstOrDefault(i => i.Offset >= start && i.Offset < end) ?? points.LastOrDefault(i => i.Offset <= start) ?? points.FirstOrDefault();
+        return found is null ? null : (found.SequencePoint.Document.Url, found.SequencePoint.StartLine);
     }
 
     public string[]? Source(string file) => sources.GetValueOrDefault(file);

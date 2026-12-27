@@ -6,6 +6,8 @@ namespace Ilforge.Debug;
 public sealed record DotNetFrame(int Level, string Function, string File, int Line, uint Token, int ILOffset, string Module);
 public sealed record DotNetThread(string Id, string Name, bool Current);
 public sealed record Variable(string Name, string Type, string Value);
+/// <param name="Id">For Inside and Change. Good until the program moves.</param>
+public sealed record InspectedValue(string Id, string Name, string Type, string Value, int Parts);
 public sealed record DotNetBreakpoint(int Number, string Module, string File, int Line, string? Condition, string Label);
 
 /// <summary>Debugs .NET programs through netcoredbg, showing decompiled C#.</summary>
@@ -21,7 +23,10 @@ public sealed partial class DotNetSession : IDisposable
     MiClient? client;
     int lastBreakpoint;
     string stoppedThread = "";
-    bool alive;
+    volatile bool alive, disposed;
+    readonly object points = new(); // held while breakpoints change, so none is lost when they do as the program starts
+    readonly object ending = new();
+    readonly Func<string, byte[]?> contents;
 
     readonly List<DebugCopy> copies = [];
     readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> modules = new(); // netcoredbg's id -> name
@@ -36,6 +41,10 @@ public sealed partial class DotNetSession : IDisposable
     public HashSet<string> Catches { get; } = [];
     public bool Alive => alive;
     public string Arguments { get; set; } = "";
+    /// <summary>Where the program's input and output go, as shell redirections. Our own terminal unless set.</summary>
+    public string? Redirections { get; set; }
+    /// <summary>The folder the program starts in. The current one unless set.</summary>
+    public string? StartFolder { get; set; }
     public IReadOnlyList<DotNetBreakpoint> Breakpoints => breakpoints;
 
     /// <summary>The .dll to debug if the path is a .NET program: the .dll itself, or a launcher next to it.</summary>
@@ -46,8 +55,10 @@ public sealed partial class DotNetSession : IDisposable
     }
 
     /// <param name="say">Told about slow work and about libraries that have to be left out.</param>
-    public DotNetSession(string dll, Action<string>? say = null)
+    /// <param name="contents">Gives the bytes to use for a file, or null for what is on disk.</param>
+    public DotNetSession(string dll, Action<string>? say = null, Func<string, byte[]?>? contents = null)
     {
+        this.contents = contents ?? (_ => null);
         this.say = say ?? (_ => { });
         folder = Path.GetDirectoryName(Path.GetFullPath(dll))!;
         app = Path.GetFileNameWithoutExtension(dll);
@@ -60,7 +71,7 @@ public sealed partial class DotNetSession : IDisposable
             catch (DebuggerException e) { this.say($"{e.Message} It can run, but not be looked into."); }
     }
 
-    DebugCopy Prepare(string dll) => DebugCopy.For(dll, () => say($"Decompiling {Path.GetFileName(dll)}. This is only needed once..."));
+    DebugCopy Prepare(string dll) => DebugCopy.For(dll, () => say($"Decompiling {Path.GetFileName(dll)}. This is only needed once..."), contents(dll));
 
     /// <summary>Libraries built together with the program. Downloaded packages and .NET itself are left alone.</summary>
     IEnumerable<string> OwnLibraries()
@@ -114,11 +125,15 @@ public sealed partial class DotNetSession : IDisposable
         End();
         runFolder = MakeRunFolder();
         var target = selfContained ? Shell.Quote(Path.Combine(runFolder, app)) : "dotnet " + Shell.Quote(Path.Combine(runFolder, app + ".dll"));
-        client = new(debugger, ["--interpreter=mi", "--", "/bin/sh", "-c", $"exec {target} {TargetTerminal.Redirections()} {Arguments}"]);
+        client = new(debugger, ["--interpreter=mi", "--", "/bin/sh", "-c", $"{(StartFolder is null ? "" : $"cd {Shell.Quote(StartFolder)} && ")}exec {target} {Redirections ?? TargetTerminal.Redirections()} {Arguments}"]);
         client.News += r => { if (r.Class == "library-loaded") modules[r.Values.Get("id")] = Path.GetFileNameWithoutExtension(r.Values.Get("target-name")); };
-        foreach (var b in breakpoints) Insert(b);
-        foreach (var c in Catches) client.Send("-break-exception-insert throw " + c);
-        alive = true;
+        lock (points)
+        {
+            foreach (var b in breakpoints) Insert(b);
+            foreach (var c in Catches) client.Send("-break-exception-insert throw " + c);
+            alive = true;
+        }
+        if (disposed) { End(); throw new DebuggerException("Debugging was stopped."); }
         var stop = Go("-exec-run");
         if (stop.Reason != "entry-point-hit") return stop;
         var frame = stop.Details["frame"];
@@ -181,7 +196,9 @@ public sealed partial class DotNetSession : IDisposable
 
     public void Interrupt() { try { if (alive) client?.Send("-exec-interrupt", 5); } catch (DebuggerException) { } }
 
-    public void End()
+    public void End() { lock (ending) EndNow(); }
+
+    void EndNow()
     {
         if (alive) try { client?.Send("-exec-abort", 5); } catch (DebuggerException) { }
         alive = false;
@@ -223,12 +240,24 @@ public sealed partial class DotNetSession : IDisposable
         var added = new List<DotNetBreakpoint>();
         foreach (var p in places.Distinct())
         {
-            var b = new DotNetBreakpoint(++lastBreakpoint, p.Module, p.File, p.Line, condition, p.Label);
-            if (alive) Insert(b);
-            breakpoints.Add(b);
-            added.Add(b);
+            added.Add(Add(p.Module, p.File, p.Line, condition, p.Label));
         }
         return added;
+    }
+
+    /// <summary>Stops at a piece of a method's IL. Null if there is no line for it.</summary>
+    public DotNetBreakpoint? Break(DebugCopy copy, uint method, int start, int end, string? condition) =>
+        copy.Locate(method, start, end) is { } at ? Add(copy.Name, at.File, at.Line, condition, "") : null;
+
+    DotNetBreakpoint Add(string module, string file, int line, string? condition, string label)
+    {
+        lock (points)
+        {
+            var b = new DotNetBreakpoint(++lastBreakpoint, module, file, line, condition, label);
+            if (alive) Insert(b);
+            breakpoints.Add(b);
+            return b;
+        }
     }
 
     /// <summary>Splits "Library!place" into where to look and what for.</summary>
@@ -263,9 +292,12 @@ public sealed partial class DotNetSession : IDisposable
 
     public bool Delete(int number)
     {
-        if (breakpoints.RemoveAll(b => b.Number == number) == 0) return false;
-        if (alive && ids.Remove(number, out var id)) client!.Send("-break-delete " + id);
-        return true;
+        lock (points)
+        {
+            if (breakpoints.RemoveAll(b => b.Number == number) == 0) return false;
+            if (alive && ids.Remove(number, out var id)) client!.Send("-break-delete " + id);
+            return true;
+        }
     }
 
     [GeneratedRegex(@"^(.+):(\d+)$")] private static partial Regex FileAndLine();
@@ -352,5 +384,16 @@ public sealed partial class DotNetSession : IDisposable
         finally { Client.Send("-var-delete " + v); }
     }
 
-    public void Dispose() => End();
+    /// <summary>A variable or expression that can be opened with Inside.</summary>
+    public InspectedValue Inspect(string expression, int frame = 0) => ToValue(Client.Send(Create(expression, frame)).Values, expression);
+
+    /// <summary>Fields, properties or items.</summary>
+    public IReadOnlyList<InspectedValue> Inside(string id, int first, int count) =>
+        [.. Client.Send($"-var-list-children --all-values {id} {first} {first + count}").Values["children"].Items.Select(c => ToValue(c.Value, c.Value.Get("exp")))];
+
+    static InspectedValue ToValue(MiValue v, string name) => new(v.Get("name"), name, v.Get("type"), v.Get("value"), v.Get("value") == "null" ? 0 : v.Int("numchild"));
+
+    public void Change(InspectedValue variable, string value) => Client.Send($"-var-assign {variable.Id} {MiClient.Quote(value)}");
+
+    public void Dispose() { disposed = true; End(); }
 }

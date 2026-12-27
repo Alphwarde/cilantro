@@ -20,6 +20,15 @@ public interface IModule
     /// <summary>C# for a type or member, or the assembly attributes for the module. Must reflect patches made since opening.</summary>
     string Decompile(uint token);
 
+    /// <summary>The same C#, and which instructions each line came from.</summary>
+    SourceCode GetSource(uint token) => new(Decompile(token), []);
+
+    /// <summary>
+    /// The method someone wrote that a generated one came from: lambdas, local functions, iterators and async methods
+    /// are compiled into methods of their own. Any other method is its own owner.
+    /// </summary>
+    uint GetOwner(uint methodToken) => methodToken;
+
     /// <summary>Every ldstr whose string contains <paramref name="text"/>, ignoring case.</summary>
     IReadOnlyList<Reference> FindStrings(string text);
 
@@ -87,5 +96,12 @@ public record ResourceContent(byte[] Data, string? Text);
 
 /// <param name="Length">0 when there is nothing to point at.</param>
 public record FileBytes(byte[] Data, int Start, int Length);
+
+public record SourceCode(string Text, IReadOnlyList<CodePoint> Points);
+
+/// <summary>A piece of C# where a program can be stopped, and the instructions it stands for.</summary>
+/// <param name="End">The first IL offset after it.</param>
+/// <param name="Line">Counted from 1.</param>
+public record CodePoint(uint Method, int Start, int End, int Line, int Column, int EndLine);
 
 public record CompileResult(bool Ok, IReadOnlyList<string> Errors);

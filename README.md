@@ -3,8 +3,8 @@ dnSpy for linux, more or less, alongside a gef clone.
 A small .NET decompiler and assembly editor for Linux, in the spirit of dnSpy.
 
 **Status:** decompiling to C#, IL and hex views, resources, search, patching IL, compiling C# back
-into a method and exporting a whole C# project all work. A separate terminal debugger,
-`coriander`, covers native and .NET programs. Next: debugging in the desktop app.
+into a method, exporting a whole C# project and debugging .NET programs all work. A separate terminal
+debugger, `coriander`, covers native and .NET programs.
 
 **Not supported yet** when replacing a method with C#: instance methods of structs, methods in
 interfaces, and `base` calls into a generic base class. Edit the IL for those.
@@ -28,7 +28,7 @@ It is a native window, with no Wine involved.
 ## Use
 
 For a modern .NET app, open the `.dll` next to the program, not the program itself. Files you
-open are read, never executed, and saving writes a patched copy, so the original is never changed.
+open are only read, unless you press **Debug**, and saving writes a patched copy, so the original is never changed.
 
 | | |
 |---|---|
@@ -38,6 +38,25 @@ open are read, never executed, and saving writes a patched copy, so the original
 | Export project | Decompiles everything, patches included, into a folder with a `.csproj`. Large or obfuscated programs may need fixes before they build |
 
 Replacing a method with C# still needs the .NET version the target was built for on the machine.
+
+### Debugging
+
+Linux only. Click left of a line number, or press F9, to set a breakpoint, then press F5. Cilantro asks for
+arguments first, and then **really runs the program**, so do this with programs you don't trust in a virtual machine.
+No source code or symbols are needed, and patches you made but didn't save are included.
+
+| | |
+|---|---|
+| C# and IL | Both show breakpoints and the current line. A breakpoint in IL goes to the start of its C# line |
+| Variables | Open objects with the arrow. Double-click changes a value. Red ones changed since the last stop. Type an expression below to watch it, Delete removes it |
+| Call stack, Threads | Click one to see its code and variables |
+| Breakpoints | Click to go there, Delete to remove, right-click for a condition like `i == 3` |
+| Output | What the program prints. Type below it to send input |
+
+The program's own libraries open by themselves when it stops in one. For a downloaded library, open its `.dll`
+from the program's folder before you start. The program has no real terminal, so ones that
+read single keys or draw the whole screen work better in `coriander`. The limits listed there for .NET
+programs apply here too, and code can't be edited while a program runs.
 
 ### Without installing
 
@@ -69,8 +88,8 @@ coriander target.dll args
 coriander -p PID          # attach to a running native program
 ```
 
-Then `start` stops at the beginning of the program and `run` goes on until something stops it. Unlike
-Cilantro, this **runs the program**, so open programs you don't trust in a virtual machine.
+Then `start` stops at the beginning of the program and `run` goes on until something stops it. This
+**runs the program**, so open programs you don't trust in a virtual machine.
 
 | Both | |
 |---|---|
@@ -110,6 +129,10 @@ run from a temporary copy with added debug information, so ones that check their
 | X | Find references to the selected item |
 | Alt+Left / Alt+Right | Back / forward |
 | Double-click an IL line | Edit the instruction |
+| F5 / Shift+F5 / Ctrl+Shift+F5 | Debug or continue / stop / restart |
+| F9 | Set or remove a breakpoint |
+| F10 / F11 / Shift+F11 | Step over / into / out |
+| F6 | Pause |
 
 ## Layout
 

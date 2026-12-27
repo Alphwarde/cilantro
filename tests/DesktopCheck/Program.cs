@@ -20,11 +20,17 @@ var withLibrary = Path.Combine(root, "samples", "WithLibrary", "App", "bin", con
 var shots = args.FirstOrDefault();
 if (shots is not null) Directory.CreateDirectory(shots);
 
+// Copies made for debugging go here, not into the real cache
+var cache = Directory.CreateTempSubdirectory("cilantro-cache").FullName;
+Environment.SetEnvironmentVariable("XDG_CACHE_HOME", cache);
+Environment.SetEnvironmentVariable("TMPDIR", cache);
+
 int failed = 0;
 MainWindow? window = null;
 using var session = HeadlessUnitTestSession.StartNew(typeof(TestApp));
 // Not awaited: the rest would then run on the window's own thread, which Dispose waits for
 session.Dispatch(async () => { await Checks(); return 0; }, default).GetAwaiter().GetResult();
+Directory.Delete(cache, true);
 Console.WriteLine(failed == 0 ? "\nEverything passes." : $"\n{failed} failed.");
 return failed == 0 ? 0 : 1;
 
@@ -247,10 +253,231 @@ async Task Checks()
         Click(w, Row(tree, Item("Meet(")));
         await Until(() => code.IsVisible && tabs.ItemCount == 1);
     });
+    if (OperatingSystem.IsLinux()) await DebuggingChecks(w);
+    else Console.WriteLine("Debugging needs Linux, so its checks were skipped.");
     await Check("a file that is not .NET gives a clear message", async () =>
     {
         await w.OpenFiles([Path.Combine(root, "README.md")]);
         Assert(status.Text!.Contains("is not a .NET assembly"), $"status was: {status.Text}");
+    });
+}
+
+async Task DebuggingChecks(MainWindow w)
+{
+    T Get<T>(string name) where T : Control => w.FindControl<T>(name)!;
+    var (tree, il, code, status, output, state) = (Get<ListBox>("Tree"), Get<ListBox>("IL"), Get<TextEditor>("Code"), Get<TextBlock>("Status"), Get<TextBox>("Output"), Get<TextBlock>("DebugStatus"));
+    var (values, stack, threads, breakpoints) = (Get<ListBox>("Values"), Get<ListBox>("Stack"), Get<ListBox>("Threads"), Get<ListBox>("BreakpointList"));
+    var margin = code.TextArea.LeftMargins.OfType<MarkMargin>().Single();
+    TreeItem Item(string text) => tree.Items.OfType<TreeItem>().Last(i => i.Text.StartsWith(text));
+    int LineWith(string text) => code.Document.GetLineByOffset(code.Text.IndexOf(text, StringComparison.Ordinal)).LineNumber;
+    ValueRow Value(string name) => values.Items.OfType<ValueRow>().First(v => v.Name == name);
+    bool Has(string name, string value) => values.Items.OfType<ValueRow>().Any(v => v.Name == name && v.Value == value);
+    bool Paused() => Get<Button>("OverButton").IsEffectivelyEnabled && values.ItemCount > 0;
+    void Key_(Key key, RawInputModifiers with = RawInputModifiers.None) => w.KeyPress(key, with, PhysicalKey.None, null);
+    void ClickMargin(int line)
+    {
+        w.UpdateLayout();
+        code.ScrollTo(line, 1);
+        w.UpdateLayout();
+        var view = code.TextArea.TextView;
+        view.EnsureVisualLines();
+        var p = margin.TranslatePoint(new Point(8, view.GetVisualTopByDocumentLine(line) - view.VerticalOffset + view.DefaultLineHeight / 2), w)!.Value;
+        w.MouseDown(p, MouseButton.Left);
+        w.MouseUp(p, MouseButton.Left);
+    }
+    // The line that is marked, read the way the user sees it
+    string Current() => margin.Marks.Current is > 0 and var n ? code.Document.GetText(code.Document.GetLineByNumber(n)).Trim() : "";
+    async Task Run(string arguments, bool stopAtStart = false, bool exceptions = false)
+    {
+        w.Focus();
+        Key_(Key.F5);
+        var dialog = await Dialog(w);
+        Assert(dialog.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains("for real") == true), "it should say that the program really runs");
+        dialog.GetVisualDescendants().OfType<TextBox>().Single().Text = arguments;
+        var boxes = dialog.GetVisualDescendants().OfType<CheckBox>().ToList();
+        (boxes[0].IsChecked, boxes[1].IsChecked) = (stopAtStart, exceptions);
+        Shot(dialog, "9-start");
+        Press(dialog.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == "Run"));
+        await Until(() => !dialog.IsVisible);
+    }
+    async Task Finished(string text) { await Until(() => status.Text!.StartsWith("The program finished")); Assert(status.Text!.EndsWith(text), $"status was: {status.Text}"); }
+
+    await Check("debugging: a click in the margin sets a breakpoint, and the program stops there", async () =>
+    {
+        foreach (var m in tree.Items.OfType<TreeItem>().Where(i => i.IsModule).Select(i => i.Module).ToList()) await w.CloseModule(m, ask: false);
+        await w.OpenFiles([sample]);
+        Get<RadioButton>("CSharpTab").IsChecked = true;
+        await Until(() => code.Text.Contains("Licensed!"));
+        await w.Go(new(Item("Main(").Module, tree.Items.OfType<TreeItem>().First().Module.Unique["Validate"]!.Value));
+        await Until(() => code.Text.Contains("for ("));
+        ClickMargin(LineWith("!= Secret[i]"));
+        await Until(() => margin.Marks.Breakpoints.SetEquals([LineWith("!= Secret[i]")]));
+        await Run("ilforgX");
+        await Until(Paused);
+        Assert(Current().Contains("!= Secret[i]"), $"stopped at: {Current()}");
+        Assert(state.Text == "Stopped at a breakpoint" && Has("key", "\"ilforgX\"") && Has("i", "0"), "the variables should be there");
+        Assert(stack.Items.OfType<FrameRow>().Take(2).Select(f => f.HasCode).SequenceEqual([true, true]), "the call stack should have both methods");
+        w.UpdateLayout();
+        Shot(w, "10-debugging");
+        w.RequestedThemeVariant = Avalonia.Styling.ThemeVariant.Dark;
+        w.UpdateLayout();
+        Shot(w, "10-dark");
+        w.RequestedThemeVariant = null;
+    });
+    await Check("debugging: stepping, watching and changing a variable", async () =>
+    {
+        Key_(Key.F10);
+        await Until(() => Paused() && Current().StartsWith("for ("));
+        Key_(Key.F10);
+        await Until(() => Paused() && Has("i", "1") && Value("i").IsChanged);
+        Get<TextBox>("WatchBox").Text = "key.Length + i";
+        Get<TextBox>("WatchBox").Focus();
+        Key_(Key.Enter);
+        await Until(() => Has("key.Length + i", "8"));
+        Click(w, Row(values, Value("i")));
+        Key_(Key.F2);
+        var dialog = await Dialog(w);
+        dialog.GetVisualDescendants().OfType<TextBox>().Single().Text = "what";
+        Press(dialog.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == "Apply"));
+        await Until(() => dialog.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Classes.Contains("error") && t.Text?.Length > 0));
+        dialog.GetVisualDescendants().OfType<TextBox>().Single().Text = "5";
+        Press(dialog.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == "Apply"));
+        await Until(() => Has("i", "5") && Has("key.Length + i", "12"));
+    });
+    await Check("debugging: the caller, and code that can't change meanwhile", async () =>
+    {
+        Click(w, Row(stack, stack.Items[1]!));
+        await Until(() => Current().Contains("Validate(") && margin.Marks.IsCaller && Has("args", "{string[1]}"));
+        try { await w.Compile(new(Item("Main(").Module, Item("Main(").Token!.Value), "return 3;"); Assert(false, "editing should be refused"); }
+        catch (InvalidOperationException) { }
+        Click(w, Row(stack, stack.Items[0]!));
+        await Until(() => Current().Contains("for (") || Current().Contains("Secret[i]"));
+    });
+    await Check("debugging: the IL view follows, and takes breakpoints", async () =>
+    {
+        Get<RadioButton>("ILTab").IsChecked = true;
+        await Until(() => il.IsVisible && il.Items.OfType<ILRow>().Any(r => r.IsCurrent) && il.Items.OfType<ILRow>().Any(r => r.Dot != ""));
+        w.UpdateLayout();
+        await Until(() => il.ContainerFromItem(il.Items.OfType<ILRow>().Single(r => r.IsCurrent)) is not null); // it is on screen
+        Shot(w, "11-il");
+        var last = il.Items.OfType<ILRow>().Last(r => r.OpCode == "ldc.i4.0"); // return false
+        var mark = Row(il, last).GetVisualDescendants().OfType<TextBlock>().First(t => Equals(t.Tag, "mark"));
+        Click(w, mark);
+        await Until(() => breakpoints.ItemCount == 2);
+        Click(w, Row(il, il.Items.OfType<ILRow>().First(r => r.Dot != "")).GetVisualDescendants().OfType<TextBlock>().First(t => Equals(t.Tag, "mark")));
+        await Until(() => breakpoints.ItemCount == 1);
+        Key_(Key.F5);
+        await Until(() => Paused() && il.Items.OfType<ILRow>().Any(r => r.IsCurrent && r.Dot != ""));
+        Get<RadioButton>("CSharpTab").IsChecked = true;
+        await Until(() => code.IsVisible && Current() != "");
+        Key_(Key.F5);
+        await Finished("exit code 1");
+        Assert(output.Text!.Trim() == "Nope.", $"output was: {output.Text}");
+        Assert(margin.Marks.Current == 0 && values.ItemCount == 0 && !Get<Border>("DebugBar").IsVisible, "nothing should be left of the finished program");
+    });
+    await Check("debugging: a condition, and restarting", async () =>
+    {
+        var b = (Breakpoint)breakpoints.Items[0]!;
+        await w.Debugger.Remove(b);
+        await w.ToggleBreakpoint(LineWith("!= Secret[i]"));
+        await w.Debugger.SetCondition((Breakpoint)breakpoints.Items[0]!, "i == 3");
+        await Run("ilforgX");
+        await Until(() => Paused() && Has("i", "3"));
+        Key_(Key.F5, RawInputModifiers.Control | RawInputModifiers.Shift);
+        await Until(() => !Paused());
+        await Until(() => Paused() && Has("i", "3"));
+        Key_(Key.F9); // the caret is somewhere else, so this must not lose the breakpoint
+        Key_(Key.F5, RawInputModifiers.Shift);
+        await Until(() => status.Text == "Stopped the program");
+        foreach (var x in w.Debugger.Breakpoints.ToList()) await w.Debugger.Remove(x);
+    });
+    await Check("debugging: runs with the patches made in the window", async () =>
+    {
+        var module = ((TreeItem)tree.Items[0]!).Module;
+        await w.Compile(new(module, module.Unique["IsLicensed"]!.Value), "string answer = \"patched in\"; Console.WriteLine(answer); return answer.Length > 3;");
+        await w.Go(new(module, module.Unique["IsLicensed"]!.Value));
+        await Until(() => code.Text.Contains("patched in"));
+        await w.ToggleBreakpoint(LineWith("return"));
+        await Run("");
+        await Until(() => Paused());
+        Assert(Current().StartsWith("return") && Current().Contains("patched in"), $"stopped at: {Current()}");
+        Key_(Key.F5);
+        await Finished("exit code 0");
+        Assert(output.Text!.Contains("patched in") && output.Text.Contains("Licensed!"), $"output was: {output.Text}");
+        foreach (var x in w.Debugger.Breakpoints.ToList()) await w.Debugger.Remove(x);
+    });
+    await Check("debugging: into a library that wasn't open, async code and what is inside objects", async () =>
+    {
+        await w.OpenFiles([withLibrary]);
+        await Until(() => code.Text.Contains("Triple"));
+        await Run("", stopAtStart: true);
+        await Until(() => Paused() && state.Text == "Stopped at the first line");
+        for (int i = 0; i < 6 && !Current().Contains("x * 3"); i++) { var was = Current(); Key_(Key.F11); await Until(() => Paused() && Current() != was && Current() != ""); }
+        Assert(Current().Contains("x * 3"), $"stopped at: {Current()}");
+        Assert(tree.Items.OfType<TreeItem>().Any(i => i.IsModule && i.Text.StartsWith("Lib")), "the library should be in the tree now");
+        await w.Go(new(Item("App").Module, Item("App").Module.Unique["Later"]!.Value));
+        await Until(() => code.Text.Contains("Task.Delay"));
+        await w.ToggleBreakpoint(LineWith("return "));
+        Key_(Key.F5);
+        await Until(() => Paused() && Current().StartsWith("return "));
+        Assert(((TreeItem)tree.SelectedItem!).Text.StartsWith("Later("), "async code should be shown as the method it was written as");
+        var box = values.Items.OfType<ValueRow>().First(v => v.Value.Contains("Box") && v.Arrow != "");
+        Click(w, Row(values, box).GetVisualDescendants().OfType<TextBlock>().First(t => Equals(t.Tag, "arrow")));
+        await Until(() => Has("Label", "\"outer\""));
+        Click(w, Row(values, Value("Inner")).GetVisualDescendants().OfType<TextBlock>().First(t => Equals(t.Tag, "arrow")));
+        await Until(() => Has("Label", "\"inner\""));
+        w.UpdateLayout();
+        Shot(w, "12-async");
+        Key_(Key.F5);
+        await Finished("exit code 0");
+        Assert(output.Text!.Contains("handled") && output.Text.TrimEnd().EndsWith("43"), $"output was: {output.Text}");
+        foreach (var x in w.Debugger.Breakpoints.ToList()) await w.Debugger.Remove(x);
+    });
+    await Check("debugging: exceptions, pausing and other threads", async () =>
+    {
+        await Run("", exceptions: true);
+        await Until(() => Paused() && state.Text!.Contains("System.FormatException") && Current().Contains("Parse"));
+        // Pauses while the main thread sleeps or waits for the other one
+        Key_(Key.F5);
+        await Until(() => Get<Button>("PauseButton").IsEffectivelyEnabled);
+        await Task.Delay(500);
+        Key_(Key.F6);
+        await Until(() => Get<Button>("OverButton").IsEffectivelyEnabled && threads.ItemCount > 1);
+        Get<TabControl>("DebugTabs").SelectedIndex = 1;
+        w.UpdateLayout();
+        bool found = false;
+        foreach (var id in threads.Items.OfType<ThreadRow>().Select(t => t.Thread.Id).ToList())
+        {
+            Click(w, Row(threads, threads.Items.OfType<ThreadRow>().Single(t => t.Thread.Id == id)));
+            await Until(() => threads.Items.OfType<ThreadRow>().Any(t => t.Thread.Id == id && t.Thread.Current));
+            await Task.Delay(300);
+            found |= values.Items.OfType<ValueRow>().Any(v => v.Value == "77");
+        }
+        Assert(found, "the worker's variable should be readable");
+        Get<TabControl>("DebugTabs").SelectedIndex = 0;
+        Key_(Key.F5, RawInputModifiers.Shift);
+        await Until(() => status.Text == "Stopped the program");
+    });
+    await Check("debugging: a running program can be stopped and gets typed input", async () =>
+    {
+        if (Environment.GetEnvironmentVariable("CILANTRO_ECHO") is not { } echo) { Console.WriteLine("       (skipped: CILANTRO_ECHO is not set)"); return; }
+        await w.OpenFiles([echo]);
+        await Run("");
+        var input = Get<TextBox>("InputBox");
+        await Until(() => output.Text!.Contains("name?") && input.IsEnabled);
+        input.Focus();
+        input.Text = "Zoë";
+        Key_(Key.Enter);
+        await Until(() => output.Text!.Contains("hello Zoë"));
+        Key_(Key.D, RawInputModifiers.Control);
+        await Until(() => output.Text!.Contains("no more"));
+        Key_(Key.F5, RawInputModifiers.Shift); // it is in an endless loop now
+        await Until(() => status.Text == "Stopped the program");
+    });
+    await Check("debugging: nothing is left behind", async () =>
+    {
+        await Until(() => !Directory.EnumerateDirectories(cache, "coriander-*").Any());
+        Assert(!Process.GetProcessesByName("netcoredbg").Any(p => File.ReadAllText($"/proc/{p.Id}/status").Contains($"PPid:\t{Environment.ProcessId}\n")), "no debugger should be running");
     });
 }
 
@@ -261,6 +488,15 @@ async Task Check(string name, Func<Task> body)
     {
         failed++;
         Console.WriteLine($"[FAIL] {name}: {e.Message}");
+        if (name.StartsWith("debugging"))
+        {
+            string Text(string box) => window!.FindControl<TextBlock>(box)!.Text ?? "";
+            Console.WriteLine($"       status: {Text("Status")} | {window!.Debugger.State} | {Text("DebugStatus")} | {Text("Heading")}");
+            Console.WriteLine("       variables: " + string.Join(", ", window.FindControl<ListBox>("Values")!.Items.OfType<ValueRow>().Select(v => $"{v.Name} = {v.Value}")));
+            Console.WriteLine("       at " + e.StackTrace?.Split('\n').FirstOrDefault(l => l.Contains("DebuggingChecks"))?.Trim());
+            Shot(window, "failed-" + failed);
+            await window.Debugger.Stop();
+        }
         foreach (var dialog in window!.OwnedWindows.ToList()) dialog.Close(); // so the next check can go on
     }
 }

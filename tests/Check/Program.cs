@@ -44,6 +44,27 @@ Task("3 xrefs", () =>
     var refs = m.FindReferences(Method(m, "Validate"));
     Assert(refs.Count == 1 && refs[0].MethodToken == Method(m, "Main"), "Validate should be used once, in Main");
 });
+Task("5 source positions", () =>
+{
+    var m = Open();
+    uint validate = Method(m, "Validate");
+    var code = m.GetSource(validate);
+    Assert(code.Text == m.Decompile(validate), "the text should be the same as without positions");
+    var lines = code.Text.Split('\n');
+    string LineAt(int offset) => lines[code.Points.Where(p => p.Method == validate && p.Start <= offset).MaxBy(p => p.Start)!.Line - 1];
+    Assert(LineAt(0).Contains("Secret.Length"), "the method starts at its first statement");
+    var il = m.GetIL(validate);
+    Assert(LineAt((int)il.First(l => l.OpCode == "xor").Offset).Contains("0x42") || LineAt((int)il.First(l => l.OpCode == "xor").Offset).Contains("66"), "the xor belongs to the line that has it");
+    var inside = code.Points.Single(p => p.Method == validate && lines[p.Line - 1].Contains("Secret[i]"));
+    Assert(il.Single(l => l.Offset == inside.Start).OpCode.StartsWith("ldarg"), "a line in a loop starts after the jump to its condition");
+    m = new Ilforge.Engine.Engine().Open(withLibrary);
+    uint later = Method(m, "Later");
+    var points = m.GetSource(later).Points;
+    Assert(points.Select(p => p.Method).Distinct().Count() == 2 && points.All(p => m.GetOwner(p.Method) == later), "an async method's code and its lambda belong to it");
+    var all = m.GetTypes().SelectMany(Everything).Where(x => x.Kind == "method").ToList();
+    Assert(all.Any(x => x.Name.StartsWith('<')) && all.All(x => all.Single(y => y.Token == m.GetOwner(x.Token)).Name[0] != '<'), "nothing generated should be left without an owner");
+    IEnumerable<MemberNode> Everything(TypeNode t) => t.Members.Concat(t.Nested.SelectMany(Everything));
+});
 Task("4 patch", () =>
 {
     var m = Open();

@@ -195,8 +195,8 @@ public sealed class MiClient : IDisposable
         waiting[token] = source;
         lock (gate) console.Clear();
         if (stops.IsAddingCompleted) throw Gone();
-        try { process.StandardInput.Write($"{token}{command.ReplaceLineEndings(" ")}\n"); process.StandardInput.Flush(); }
-        catch (IOException) { throw Gone(); }
+        try { lock (process) { process.StandardInput.Write($"{token}{command.ReplaceLineEndings(" ")}\n"); process.StandardInput.Flush(); } }
+        catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException) { throw Gone(); }
         if (!source.Task.WaitAsync(TimeSpan.FromSeconds(timeoutSeconds)).ContinueWith(t => t.IsCompletedSuccessfully || t.Exception?.InnerException is DebuggerException).Result)
         {
             waiting.TryRemove(token, out _);

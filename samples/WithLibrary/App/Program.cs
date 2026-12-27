@@ -13,6 +13,7 @@ static class Program
         Thread.Sleep(300);
         Meet(nine);
         worker.Join();
+        Console.WriteLine(Later(nine).Result);
         return 0;
     }
 
@@ -23,5 +24,20 @@ static class Program
         Console.WriteLine(inside);
     }
 
+    static async Task<int> Later(int start)
+    {
+        await Task.Delay(1);
+        var box = new Box { Label = "outer", Inner = new Box { Label = "inner" } };
+        int[] numbers = [start, start + 1];
+        int sum = numbers.Sum(n => n * 2);
+        return sum + box.Inner.Label.Length;
+    }
+
     static void Meet(int value) => Console.WriteLine(value);
+}
+
+class Box
+{
+    public string Label = "";
+    public Box? Inner;
 }

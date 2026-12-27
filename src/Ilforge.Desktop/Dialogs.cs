@@ -33,6 +33,33 @@ static class Dialogs
         });
     }
 
+    /// <summary>One value to type. The action gets it, and can throw to say what is wrong.</summary>
+    public static Task<bool> EditText(Window owner, string title, string label, string text, Func<string, Task> apply)
+    {
+        var box = new TextBox { Text = text };
+        var panel = new StackPanel { Spacing = 6, Width = 420, Children = { new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap }, box } };
+        return Show(owner, title, panel, "Apply", box, async () => { await apply(box.Text ?? ""); return ""; });
+    }
+
+    /// <summary>Asks before anything is run. Null if the user would rather not.</summary>
+    public static async Task<StartOptions?> StartProgram(Window owner, string name, StartOptions last)
+    {
+        var arguments = new TextBox { Text = last.Arguments };
+        var atStart = new CheckBox { Content = "Stop at the first line", IsChecked = last.StopAtStart };
+        var exceptions = new CheckBox { Content = "Stop when an exception is thrown, even a handled one", IsChecked = last.StopAtExceptions };
+        var panel = new StackPanel
+        {
+            Spacing = 6, Width = 460,
+            Children =
+            {
+                new TextBlock { Text = $"This runs {name} for real, on this computer. If you don't trust it, do this in a virtual machine.", TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 0, 6) },
+                new TextBlock { Text = "Arguments, as you would type them in a terminal" }, arguments, atStart, exceptions,
+            },
+        };
+        return await Show(owner, "Debug", panel, "Run", arguments, () => Task.FromResult(""))
+            ? new(arguments.Text?.Trim() ?? "", atStart.IsChecked == true, exceptions.IsChecked == true) : null;
+    }
+
     public static Task<bool> EditMethod(Window owner, string signature, string body, string note, Func<string, Task<IReadOnlyList<string>>> compile)
     {
         var editor = new TextEditor

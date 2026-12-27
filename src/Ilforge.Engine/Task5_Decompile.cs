@@ -10,6 +10,7 @@ namespace Ilforge.Engine;
 
 public sealed partial class Module
 {
+    static readonly DecompilerSettings Settings = new() { ThrowOnAssemblyResolveErrors = false };
     CSharpDecompiler? decompiler; // rebuilt after each patch
     PEFile? decompiledFile;
     UniversalAssemblyResolver? resolver;
@@ -19,11 +20,13 @@ public sealed partial class Module
         lock (gate)
         {
             if (token == module.MDToken.Raw) return Decompiler().DecompileModuleAndAssemblyAttributesToString();
-            if (Resolve(token) is not (TypeDef or MethodDef or FieldDef or PropertyDef or EventDef))
-                throw new ArgumentException($"No type or member 0x{token:X8}");
-            return Decompiler().DecompileAsString(MetadataTokens.EntityHandle((int)token));
+            return Decompiler().DecompileAsString(Handle(token));
         }
     }
+
+    System.Reflection.Metadata.EntityHandle Handle(uint token) =>
+        Resolve(token) is TypeDef or MethodDef or FieldDef or PropertyDef or EventDef ? MetadataTokens.EntityHandle((int)token)
+            : throw new ArgumentException($"No type or member 0x{token:X8}");
 
     // ILSpy reads bytes, not dnlib objects, so write the patched module to memory first
     CSharpDecompiler Decompiler()
@@ -35,7 +38,7 @@ public sealed partial class Module
         decompiledFile = new PEFile(module.Name, ms, PEStreamOptions.PrefetchEntireImage);
         resolver ??= new UniversalAssemblyResolver(originalPath, false, decompiledFile.DetectTargetFrameworkId());
         return decompiler = new CSharpDecompiler(decompiledFile, resolver,
-            new DecompilerSettings { ThrowOnAssemblyResolveErrors = false });
+            Settings);
     }
 
     /// <summary>

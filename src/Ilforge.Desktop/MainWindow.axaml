@@ -16,7 +16,23 @@
           <Button x:Name="ForwardButton" Content="→" ToolTip.Tip="Forward (Alt+Right)" AutomationProperties.Name="Forward" IsEnabled="False" />
           <Button x:Name="EditButton" Content="Edit method" ToolTip.Tip="Ctrl+E" IsEnabled="False" />
           <Button x:Name="RefsButton" Content="Find references" ToolTip.Tip="X" IsEnabled="False" />
+          <Button x:Name="DebugButton" Content="Debug" ToolTip.Tip="Run this program and look inside it (F5)" IsEnabled="False" />
         </StackPanel>
+      </DockPanel>
+    </Border>
+    <Border x:Name="DebugBar" DockPanel.Dock="Top" Background="{DynamicResource Bar}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="6,4" IsVisible="False">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="4">
+          <Button x:Name="ContinueButton" Content="Continue" ToolTip.Tip="F5" />
+          <Button x:Name="PauseButton" Content="Pause" ToolTip.Tip="F6" />
+          <Button x:Name="StopButton" Content="Stop" ToolTip.Tip="End the program (Shift+F5)" />
+          <Button x:Name="RestartButton" Content="Restart" ToolTip.Tip="Ctrl+Shift+F5" />
+          <Border Width="1" Background="{DynamicResource Line}" Margin="4,2" />
+          <Button x:Name="OverButton" Content="Step over" ToolTip.Tip="Next line (F10)" />
+          <Button x:Name="IntoButton" Content="Step into" ToolTip.Tip="Next line, into calls (F11)" />
+          <Button x:Name="OutButton" Content="Step out" ToolTip.Tip="Run until this method returns (Shift+F11)" />
+        </StackPanel>
+        <TextBlock x:Name="DebugStatus" VerticalAlignment="Center" Margin="12,0" TextTrimming="CharacterEllipsis" />
       </DockPanel>
     </Border>
     <Border DockPanel.Dock="Bottom" Background="{DynamicResource Bar}" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="8,3">
@@ -39,7 +55,7 @@
         </ListBox>
       </Border>
       <GridSplitter Grid.Column="1" Background="{DynamicResource Line}" />
-      <Grid Grid.Column="2" x:Name="Right" RowDefinitions="Auto,*,Auto,0">
+      <Grid Grid.Column="2" x:Name="Right" RowDefinitions="Auto,*,Auto,0,Auto,0">
         <StackPanel>
         <ListBox x:Name="Tabs" AutomationProperties.Name="Open tabs" Background="{DynamicResource Panel}" MaxHeight="96" IsVisible="False">
           <ListBox.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ListBox.ItemsPanel>
@@ -71,11 +87,13 @@
         <ListBox x:Name="IL" Grid.Row="1" IsVisible="False" AutomationProperties.Name="IL instructions" ScrollViewer.HorizontalScrollBarVisibility="Auto">
           <ListBox.ItemTemplate>
             <DataTemplate x:DataType="local:ILRow">
-              <Grid ColumnDefinitions="44,76,110,Auto" Background="Transparent">
-                <TextBlock Text="{Binding Index}" Classes="mono dim" TextAlignment="Right" Margin="0,0,12,0" />
-                <TextBlock Grid.Column="1" Text="{Binding Label}" Classes="mono dim" />
-                <TextBlock Grid.Column="2" Text="{Binding OpCode}" Classes="mono opcode" />
-                <TextBlock Grid.Column="3" Text="{Binding Operand}" Tag="operand" Classes="mono" Classes.link="{Binding IsLink}" Classes.string="{Binding IsString}" />
+              <Grid ColumnDefinitions="16,16,40,76,110,Auto" Background="Transparent" Classes.current="{Binding IsCurrent}">
+                <TextBlock Text="{Binding Dot}" Tag="mark" Classes="breakpoint" Background="Transparent" TextAlignment="Center" />
+                <TextBlock Grid.Column="1" Text="{Binding Arrow}" Tag="mark" Classes="arrow" Background="Transparent" TextAlignment="Center" />
+                <TextBlock Grid.Column="2" Text="{Binding Index}" Classes="mono dim" TextAlignment="Right" Margin="0,0,12,0" />
+                <TextBlock Grid.Column="3" Text="{Binding Label}" Classes="mono dim" />
+                <TextBlock Grid.Column="4" Text="{Binding OpCode}" Classes="mono opcode" />
+                <TextBlock Grid.Column="5" Text="{Binding Operand}" Tag="operand" Classes="mono" Classes.link="{Binding IsLink}" Classes.string="{Binding IsString}" />
               </Grid>
             </DataTemplate>
           </ListBox.ItemTemplate>
@@ -117,6 +135,80 @@
             </ListBox.ItemTemplate>
           </ListBox>
         </DockPanel>
+        <GridSplitter x:Name="DebugSplitter" Grid.Row="4" Height="4" Background="{DynamicResource Line}" IsVisible="False" />
+        <Grid x:Name="DebugPanel" Grid.Row="5" IsVisible="False" ColumnDefinitions="5*,4,4*,4,4*">
+          <DockPanel>
+            <Border DockPanel.Dock="Top" Background="{DynamicResource Bar}" Padding="8,3"><TextBlock Text="Variables" /></Border>
+            <TextBox x:Name="WatchBox" DockPanel.Dock="Bottom" PlaceholderText="Watch an expression, like key.Length" />
+            <ListBox x:Name="Values" AutomationProperties.Name="Variables" ScrollViewer.HorizontalScrollBarVisibility="Auto">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="local:ValueRow">
+                  <StackPanel Orientation="Horizontal" Background="Transparent" ToolTip.Tip="{Binding Type}">
+                    <Border Width="{Binding Indent}" />
+                    <TextBlock Tag="arrow" Text="{Binding Arrow}" Classes="dim" Width="16" TextAlignment="Center" Background="Transparent" />
+                    <TextBlock Text="{Binding Name}" Classes="mono" Margin="0,0,12,0" />
+                    <TextBlock Text="{Binding Value}" Classes="mono" Classes.string="{Binding IsString}" Classes.error="{Binding IsChanged}" />
+                  </StackPanel>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </DockPanel>
+          <GridSplitter Grid.Column="1" Background="{DynamicResource Line}" />
+          <TabControl x:Name="DebugTabs" Grid.Column="2" Padding="0">
+            <TabControl.Styles>
+              <Style Selector="TabItem"><Setter Property="FontSize" Value="13" /><Setter Property="MinHeight" Value="0" /><Setter Property="Padding" Value="8,3" /></Style>
+              <Style Selector="TabControl /template/ ItemsPresenter#PART_ItemsPresenter"><Setter Property="Margin" Value="0" /></Style>
+            </TabControl.Styles>
+            <TabItem Header="Call stack">
+              <ListBox x:Name="Stack" AutomationProperties.Name="Call stack">
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="local:FrameRow">
+                    <StackPanel Orientation="Horizontal" Spacing="12" Background="Transparent">
+                      <TextBlock Text="{Binding Name}" Classes.dim="{Binding !HasCode}" />
+                      <TextBlock Text="{Binding Module}" Classes="dim" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </TabItem>
+            <TabItem Header="Threads">
+              <ListBox x:Name="Threads" AutomationProperties.Name="Threads">
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="local:ThreadRow">
+                    <StackPanel Orientation="Horizontal" Spacing="4" Background="Transparent">
+                      <TextBlock Text="{Binding Mark}" Classes="arrow" Width="16" />
+                      <TextBlock Text="{Binding Text}" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </TabItem>
+            <TabItem Header="Breakpoints">
+              <ListBox x:Name="BreakpointList" AutomationProperties.Name="Breakpoints">
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="local:Breakpoint">
+                    <StackPanel Orientation="Horizontal" Spacing="12" Background="Transparent">
+                      <TextBlock Text="{Binding Name}" />
+                      <TextBlock Text="{Binding Text}" Classes="mono dim" />
+                      <TextBlock Text="{Binding Shown}" Classes="mono" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </TabItem>
+          </TabControl>
+          <GridSplitter Grid.Column="3" Background="{DynamicResource Line}" />
+          <DockPanel Grid.Column="4">
+            <Border DockPanel.Dock="Top" Background="{DynamicResource Bar}" Padding="8,0,0,0">
+              <DockPanel>
+                <Button x:Name="CloseDebug" DockPanel.Dock="Right" Content="✕" ToolTip.Tip="Close this panel" AutomationProperties.Name="Close debugging panel" />
+                <TextBlock Text="Output" VerticalAlignment="Center" />
+              </DockPanel>
+            </Border>
+            <TextBox x:Name="InputBox" DockPanel.Dock="Bottom" PlaceholderText="Input. Enter sends, Ctrl+D ends it" IsEnabled="False" />
+            <TextBox x:Name="Output" IsReadOnly="True" AcceptsReturn="True" FontFamily="{StaticResource Mono}" BorderThickness="0" AutomationProperties.Name="Output" />
+          </DockPanel>
+        </Grid>
       </Grid>
     </Grid>
   </DockPanel>

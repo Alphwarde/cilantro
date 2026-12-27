@@ -20,6 +20,9 @@
           <SolidColorBrush x:Key="Number">#b5cea8</SolidColorBrush>
           <SolidColorBrush x:Key="Comment">#6a9955</SolidColorBrush>
           <SolidColorBrush x:Key="Method">#dcdcaa</SolidColorBrush>
+          <SolidColorBrush x:Key="Breakpoint">#e51400</SolidColorBrush>
+          <SolidColorBrush x:Key="Arrow">#ffd84a</SolidColorBrush>
+          <SolidColorBrush x:Key="CurrentLine">#4b4a1f</SolidColorBrush>
         </ResourceDictionary>
         <ResourceDictionary x:Key="Light">
           <SolidColorBrush x:Key="Bg">#ffffff</SolidColorBrush>
@@ -36,6 +39,9 @@
           <SolidColorBrush x:Key="Number">#086b48</SolidColorBrush>
           <SolidColorBrush x:Key="Comment">#007000</SolidColorBrush>
           <SolidColorBrush x:Key="Method">#74531f</SolidColorBrush>
+          <SolidColorBrush x:Key="Breakpoint">#c50f1f</SolidColorBrush>
+          <SolidColorBrush x:Key="Arrow">#9a6700</SolidColorBrush>
+          <SolidColorBrush x:Key="CurrentLine">#fff2a8</SolidColorBrush>
         </ResourceDictionary>
       </ResourceDictionary.ThemeDictionaries>
     </ResourceDictionary>
@@ -60,6 +66,9 @@
     <Style Selector=":is(TextBlock).mono"><Setter Property="FontFamily" Value="{StaticResource Mono}" /></Style>
     <Style Selector=":is(TextBlock).opcode"><Setter Property="Foreground" Value="{DynamicResource Keyword}" /></Style>
     <Style Selector=":is(TextBlock).string"><Setter Property="Foreground" Value="{DynamicResource String}" /></Style>
+    <Style Selector=":is(TextBlock).breakpoint"><Setter Property="Foreground" Value="{DynamicResource Breakpoint}" /></Style>
+    <Style Selector=":is(TextBlock).arrow"><Setter Property="Foreground" Value="{DynamicResource Arrow}" /></Style>
+    <Style Selector="Grid.current"><Setter Property="Background" Value="{DynamicResource CurrentLine}" /></Style>
     <Style Selector="TextBlock.marked"><Setter Property="Foreground" Value="{DynamicResource Bg}" /><Setter Property="Background" Value="{DynamicResource Accent}" /></Style>
     <Style Selector=":is(TextBlock).link"><Setter Property="Cursor" Value="Hand" /></Style>
     <Style Selector=":is(TextBlock).link:pointerover"><Setter Property="TextDecorations" Value="Underline" /></Style>

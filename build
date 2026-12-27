@@ -84,7 +84,7 @@ case "$rid" in
 esac
 net="$HOME/.local/share/coriander/netcoredbg"
 if [ -z "$file" ]; then
-  say "There is no ready-made netcoredbg for this system, so coriander can only debug native programs here."
+  say "There is no ready-made netcoredbg for this system, so .NET programs can not be debugged here."
 elif [ "$(cat "$net/version" 2>/dev/null)" != "$version" ]; then
   say "Downloading netcoredbg, for debugging .NET programs..."
   work=$(mktemp -d)

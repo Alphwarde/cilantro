@@ -12,8 +12,23 @@ using Ilforge.Core;
 
 namespace Ilforge.Desktop;
 
-sealed record ILRow(ILLine Line, bool IsLink)
+sealed class ILRow(ILLine line, bool isLink) : System.ComponentModel.INotifyPropertyChanged
 {
+    public ILLine Line => line;
+    public bool IsLink => isLink;
+    public string Dot { get; private set; } = "";
+    public string Arrow { get; private set; } = "";
+    public bool IsCurrent => Arrow != "";
+
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+
+    public void Mark(string dot, string arrow)
+    {
+        if (dot == Dot && arrow == Arrow) return;
+        (Dot, Arrow) = (dot, arrow);
+        foreach (var name in new[] { nameof(Dot), nameof(Arrow), nameof(IsCurrent) }) PropertyChanged?.Invoke(this, new(name));
+    }
+
     public int Index => Line.Index;
     public string Label => $"IL_{Line.Offset:X4}";
     public string OpCode => Line.OpCode;
@@ -121,6 +136,7 @@ public sealed partial class MainWindow : Window
         Code.TextArea.AddHandler(PointerReleasedEvent, CodeReleased, RoutingStrategies.Tunnel, true);
         view.PointerMoved += (_, e) => view.Cursor = new Cursor(LinkAt(e) is null ? StandardCursorType.Ibeam : StandardCursorType.Hand);
 
+        SetUpDebugging();
         AddHandler(KeyDownEvent, Shortcut, RoutingStrategies.Tunnel);
         DragDrop.SetAllowDrop(this, true);
         AddHandler(DragDrop.DragOverEvent, (_, e) => e.DragEffects = e.DataTransfer.Contains(DataFormat.File) ? DragDropEffects.Copy : DragDropEffects.None);
@@ -139,6 +155,7 @@ public sealed partial class MainWindow : Window
     async void Run(Func<Task> action)
     {
         try { await action(); }
+        catch (OperationCanceledException) { } // no longer wanted
         catch (Exception e) { Say(e.Message, true); }
     }
 
@@ -176,10 +193,7 @@ public sealed partial class MainWindow : Window
             Say($"Opening {Path.GetFileName(path)}...");
             try
             {
-                var m = await Task.Run(() => new OpenModule(path, engine.Open(path)));
-                modules.Add(m);
-                rows.Add(m.Root);
-                rows.AddRange(m.Root.VisibleChildren());
+                var m = await AddFile(path);
                 Say($"Opened {m.Info.Name}, {m.Info.Runtime}, {m.Info.Architecture}");
                 var start = new Place(m, m.Info.EntryPoint is uint main && m.Entries.ContainsKey(main) ? main : OpenModule.ModuleToken);
                 await (tab.Current is null ? Go(start) : OpenTab(start));
@@ -191,6 +205,15 @@ public sealed partial class MainWindow : Window
             catch (Exception e) { errors.Add($"{Path.GetFileName(path)}: {e.Message}"); }
         }
         if (errors.Count > 0) Say(string.Join("  ", errors), true);
+    }
+
+    async Task<OpenModule> AddFile(string path)
+    {
+        var m = await Task.Run(() => new OpenModule(path, engine.Open(path)));
+        modules.Add(m);
+        rows.Add(m.Root);
+        rows.AddRange(m.Root.VisibleChildren());
+        return m;
     }
 
     async Task PickSave()
@@ -249,9 +272,10 @@ public sealed partial class MainWindow : Window
         Say($"Saved {path}");
     }
 
-    async Task CloseModule(OpenModule m)
+    internal async Task CloseModule(OpenModule m, bool ask = true)
     {
-        if (m.Patched && !await Dialogs.Confirm(this, $"{m.Info.Name} has unsaved patches. Close it anyway?", "Close")) return;
+        if (ask && m.Patched && !await Dialogs.Confirm(this, $"{m.Info.Name} has unsaved patches. Close it anyway?", "Close")) return;
+        foreach (var b in debugger.Breakpoints.Where(b => b.Module == m).ToList()) await debugger.Remove(b);
         modules.Remove(m);
         selecting = true;
         rows.RemoveAll(rows.Where(r => r.Module == m).ToList());
@@ -279,6 +303,12 @@ public sealed partial class MainWindow : Window
             });
         }
         base.OnClosing(e);
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        debugger.End();
+        base.OnClosed(e);
     }
 
     // ---------- tree ----------
@@ -481,6 +511,7 @@ public sealed partial class MainWindow : Window
         BackButton.IsEnabled = tab.Past.Count > 0;
         ForwardButton.IsEnabled = tab.Future.Count > 0;
         SaveButton.IsEnabled = ExportButton.IsEnabled = entry is not null;
+        ShowDebugButtons();
         RefsButton.IsEnabled = entry?.IsCode == true;
         EditButton.IsEnabled = entry?.Kind == "method";
         Heading.Text = entry is null ? "" : entry.IsCode ? $"{entry.FullName}   0x{entry.Token:X8}" : entry.FullName;
@@ -512,17 +543,22 @@ public sealed partial class MainWindow : Window
                 var list = lines.Select(l => new ILRow(l, Target(module, l) is not null || BranchTarget(l) is not null)).ToList();
                 IL.ItemsSource = list;
                 Only(IL);
+                ShowMarks();
                 if (place.Line is int n && n < list.Count) SelectIL(list[n]);
+                else if (list.FirstOrDefault(r => r.IsCurrent) is { } current) SelectIL(current);
             }
             else
             {
-                var work = Task.Run(() => module.Engine.Decompile(place.Token));
+                var work = Task.Run(() => module.Engine.GetSource(place.Token));
                 if (await Task.WhenAny(work, Task.Delay(400)) != work && number == loadNumber)
                     ShowMessage("Decompiling...", "Very large types can take a while the first time.");
-                var text = await work;
+                var found = await work;
                 if (number != loadNumber) return;
-                csharp.Read(text, module, place.Token);
-                ShowText(text);
+                csharp.Read(found.Text, module, place.Token);
+                ShowText(found.Text);
+                source = (module, found);
+                ShowMarks();
+                if (marks.Current > 0) ScrollTo(marks.Current);
             }
         }
         catch (Exception e) when (number == loadNumber) { ShowMessage("Could not show this", e.Message); }
@@ -531,6 +567,9 @@ public sealed partial class MainWindow : Window
 
     void ShowText(string text)
     {
+        source = null;
+        marks.Breakpoints.Clear();
+        marks.Current = 0;
         Code.Text = text;
         Code.ScrollToHome();
         Only(Code);
@@ -627,6 +666,12 @@ public sealed partial class MainWindow : Window
 
     void ILPressed(object? sender, PointerPressedEventArgs e)
     {
+        if (IsTagged(e.Source, "mark") && ItemAt<ILRow>(e.Source) is { } marked && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        {
+            e.Handled = true;
+            Run(() => ToggleBreakpoint(marked));
+            return;
+        }
         if (tab.Current is not { } place || !IsTagged(e.Source, "operand") || ItemAt<ILRow>(e.Source) is not { IsLink: true } row
             || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         e.Handled = true;
@@ -691,6 +736,7 @@ public sealed partial class MainWindow : Window
     async Task EditInstruction(ILLine line)
     {
         if (tab.Current is not { } place) return;
+        RefuseWhileDebugging();
         var operand = line.OperandToken is uint t ? $"0x{t:X8}" : line.Operand;
         if (await Dialogs.EditInstruction(this, line.OpCode, operand, (op, value) => Patch(place, line.Index, op, value)))
             Say($"Patched instruction {line.Index}");
@@ -698,6 +744,7 @@ public sealed partial class MainWindow : Window
 
     internal async Task Patch(Place place, int index, string opCode, string operand)
     {
+        RefuseWhileDebugging();
         await Task.Run(() => place.Module.Engine.PatchInstruction(place.Token, index, opCode, operand));
         place.Module.SetPatched(true);
         if (tab.Current?.Module == place.Module)
@@ -710,6 +757,7 @@ public sealed partial class MainWindow : Window
     async Task EditMethod()
     {
         if (tab.Current is not { } place || CurrentEntry is not { Kind: "method" } entry) return;
+        RefuseWhileDebugging();
         string text = "", note = "";
         try { text = CSharpText.BodyOf(await Task.Run(() => place.Module.Engine.Decompile(place.Token))); }
         catch (Exception e) { note = e.Message; }
@@ -720,6 +768,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Returns the errors, or nothing if it worked.</summary>
     internal async Task<IReadOnlyList<string>> Compile(Place place, string body)
     {
+        RefuseWhileDebugging();
         var m = place.Module;
         var (result, types) = await Task.Run(() =>
         {
@@ -757,6 +806,7 @@ public sealed partial class MainWindow : Window
             Key.Left when alt => () => Step(tab.Past, tab.Future),
             Key.Right when alt => () => Step(tab.Future, tab.Past),
             Key.X when e.KeyModifiers == KeyModifiers.None && !typing => FindReferences,
+            >= Key.F5 and <= Key.F11 when DebugKey(e.Key, e.KeyModifiers) is { } debug => debug,
             Key.Escape when Results.IsVisible && !typing => () => { ShowResults(null, []); return Task.CompletedTask; },
             _ => null,
         };
