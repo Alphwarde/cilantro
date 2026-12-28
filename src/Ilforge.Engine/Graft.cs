@@ -37,6 +37,26 @@ public sealed partial class Module
             this.target = target;
             source = patch!.Methods.Single(m => m.Name == name);
             methods[source] = target;
+            if (host!.IsValueType && !target.IsStatic) FinishStruct(compiled);
+        }
+
+        /// <summary>What C# has no words for in a static method that stands for one of a struct.</summary>
+        void FinishStruct(ModuleDefMD compiled)
+        {
+            // async methods and iterators keep a copy of the struct, and a real method only has its address
+            if (source!.Parameters[0].Type is not ByRefSig and var self)
+                for (int i = source.Body.Instructions.Count - 1; i >= 0; i--)
+                    if (source.Body.Instructions[i].IsLdarg() && source.Body.Instructions[i].GetParameterIndex() == 0)
+                        source.Body.Instructions.Insert(i + 1, OpCodes.Ldobj.ToInstruction(self.ToTypeDefOrRef()));
+
+            var types = compiled.CorLibTypes;
+            foreach (var ins in patch!.NestedTypes.SelectMany(t => t.GetTypes().Prepend(t)).Prepend(patch).SelectMany(t => t.Methods).Where(m => m.HasBody).SelectMany(m => m.Body.Instructions))
+            {
+                if (ins.Operand is not IMethod m || !m.Name.StartsWith(PatchSource.BaseName) || m.DeclaringType.ScopeType != patch) continue;
+                var name = m.Name.String[PatchSource.BaseName.Length..];
+                var parent = types.GetTypeRef("System", name is "GetType" or "MemberwiseClone" ? "Object" : "ValueType");
+                ins.Operand = new MemberRefUser(compiled, name, MethodSig.CreateInstance(m.MethodSig.RetType, [.. m.MethodSig.Params.Skip(1)]), parent);
+            }
         }
 
         /// <param name="host">The type that the patch class stands for, if there is one.</param>

@@ -19,7 +19,8 @@ public sealed partial class ClrSession : LiveSession
     readonly ProgramFiles? files;
     readonly Func<string, bool> wanted;
     readonly Dictionary<string, DebugCopy> copies = [];
-    readonly string arguments = "", redirections = "";
+    readonly string arguments = "";
+    readonly TargetPipes? pipes;
     readonly int target; // the program to attach to
     readonly RuntimeStartupCallback? startup;
     CorDebug? debug;
@@ -36,18 +37,18 @@ public sealed partial class ClrSession : LiveSession
     /// <summary>The folder a started program starts in.</summary>
     public string? StartFolder { get; init; }
 
-    ClrSession(ProgramFiles? files, int target, string arguments, string redirections, Func<string, bool> wanted, Action<string>? say) : base(say)
+    ClrSession(ProgramFiles? files, int target, string arguments, TargetPipes? pipes, Func<string, bool> wanted, Action<string>? say) : base(say)
     {
-        (this.files, this.target, this.arguments, this.redirections, this.wanted) = (files, target, arguments, redirections, wanted);
+        (this.files, this.target, this.arguments, this.pipes, this.wanted) = (files, target, arguments, pipes, wanted);
         startup = OnStartup;
     }
 
-    /// <param name="redirections">Where its input and output go, for the shell.</param>
-    public static ClrSession Launch(ProgramFiles files, string arguments, string redirections, string? folder, Action<string>? say = null) =>
-        OperatingSystem.IsLinux() ? new(files, 0, arguments, redirections, _ => true, say) { StartFolder = folder } : throw new DebuggerException("Starting programs needs Linux for now. Attaching to a running one works.");
+    /// <param name="pipes">Where its input comes from and its output goes.</param>
+    public static ClrSession Launch(ProgramFiles files, string arguments, TargetPipes pipes, string? folder, Action<string>? say = null) =>
+        new(files, 0, arguments, pipes, _ => true, say) { StartFolder = folder };
 
     /// <param name="wanted">The files whose code should be shown. Asked again at every stop.</param>
-    public static ClrSession Attach(int process, Func<string, bool> wanted, Action<string>? say = null) => new(null, process, "", "", wanted, say);
+    public static ClrSession Attach(int process, Func<string, bool> wanted, Action<string>? say = null) => new(null, process, "", null, wanted, say);
 
     static readonly Lazy<DbgShim> Shim = new(() =>
     {
@@ -58,7 +59,7 @@ public sealed partial class ClrSession : LiveSession
 
     protected override DebugCopy? CopyOf(string path)
     {
-        if (files is not null) return Path.GetDirectoryName(path) == files.Folder ? files.Copies.FirstOrDefault(c => c.Name == Path.GetFileNameWithoutExtension(path)) : null;
+        if (files is not null) return SamePath(Path.GetDirectoryName(path) ?? "", files.Folder) ? files.Copies.FirstOrDefault(c => SamePath(c.Name, Path.GetFileNameWithoutExtension(path))) : null;
         lock (copies)
         {
             if (copies.TryGetValue(path, out var known)) return known;
@@ -85,16 +86,25 @@ public sealed partial class ClrSession : LiveSession
     void Start()
     {
         runFolder = files!.MakeRunFolder();
+        Action go;
         lock (sync)
         {
             if (disposed) throw new DebuggerException("Debugging was stopped.");
-            // The shell waits for a line, so that the runtime can't start before we listen for it
-            child = Process.Start(new ProcessStartInfo("/bin/sh", ["-c", $"read x; exec {redirections}; {(StartFolder is null ? "" : $"cd {Shell.Quote(StartFolder)} && ")}exec {files.Command(runFolder)} {arguments}"]) { RedirectStandardInput = true })!;
+            // It has to wait, so that the runtime can't start before we listen for it
+            if (OperatingSystem.IsWindows())
+            {
+                var (exe, first) = files.Start(runFolder);
+                (child, go) = Windows.StartWaiting(exe, first + arguments, StartFolder, pipes!);
+            }
+            else
+            {
+                child = Process.Start(new ProcessStartInfo("/bin/sh", ["-c", $"read x; exec {pipes!.Redirections}; {(StartFolder is null ? "" : $"cd {Shell.Quote(StartFolder)} && ")}exec {files.Command(runFolder)} {arguments}"]) { RedirectStandardInput = true })!;
+                go = () => { child.StandardInput.WriteLine(); child.StandardInput.Flush(); };
+            }
             (Alive, running) = (true, true);
         }
         var token = Shim.Value.RegisterForRuntimeStartup(child.Id, startup!, 0);
-        child.StandardInput.WriteLine();
-        child.StandardInput.Flush();
+        go();
         _ = Task.Run(async () =>
         {
             await child.WaitForExitAsync();
@@ -213,7 +223,7 @@ public sealed partial class ClrSession : LiveSession
         long id = module.BaseAddress;
         modules[id] = module;
         var path = module.IsInMemory || module.IsDynamic ? "" : module.Name;
-        if (runFolder is not null && Path.GetDirectoryName(path) == runFolder) path = Path.Combine(files!.Folder, Path.GetFileName(path));
+        if (runFolder is not null && SamePath(Path.GetDirectoryName(path) ?? "", runFolder)) path = Path.Combine(files!.Folder, Path.GetFileName(path));
         Guid? version = null;
         if (files is null) try { version = module.GetMetaDataInterface<MetaDataImport>().ScopeProps.pmvid; } catch (Exception e) when (e is DebugException or InvalidCastException) { }
         var file = new LoadedFile { Path = path, Handle = id, Version = version };

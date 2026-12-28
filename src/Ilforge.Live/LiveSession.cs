@@ -105,7 +105,7 @@ public abstract partial class LiveSession : IDisposable
     protected LoadedFile? FileWith(object handle) { lock (points) return loaded.FirstOrDefault(f => f.Handle.Equals(handle)); }
     protected IReadOnlyList<LoadedFile> Files { get { lock (points) return [.. loaded]; } }
 
-    static bool SamePath(string a, string b) => a.Equals(b, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    protected static bool SamePath(string a, string b) => a.Equals(b, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
     void TryPlant(Point p, LoadedFile file)
     {

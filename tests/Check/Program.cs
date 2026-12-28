@@ -518,6 +518,31 @@ Task("22 whole types", () =>
     var shown = m.Decompile(Type(m, "Point"));
     Assert(shown.Contains("operator +(Point a, Point b)") && shown.Contains("implicit operator Point(int n)") && shown.Contains("explicit operator long(Point p)") && shown.Contains("this[int i]"), "the decompiler sees them as what they are:\n" + shown);
 
+    // await, yield and base in structs, which work on a copy
+    m = Shapes();
+    Edit(m, "Point", ("}", """
+        public async Task<string> Later(int n) { X += n; await Task.Delay(1); Y += X; return X + " " + this + base.ToString() + Twice(Y); }
+        static int Twice(int n) => n * 2;
+        public IEnumerable<int> Both(int more) { yield return X; X += more; yield return X; yield return this.Y; }
+        public override bool Equals(object o) => base.Equals(o) && base.GetHashCode() == ((ValueType)this).GetHashCode();
+        """));
+    Edit(m, "IShape", ("}", "async Task<double> Soon() { await Task.Yield(); return Area; }"));
+    Good(m.AddTypes("namespace Shapes; public struct Two<T> { public T First, Second; }"));
+    Edit(m, "Two`1", ("}", "public async Task<string> Wait() { await Task.Yield(); Second = First; return base.ToString() + base.GetType().Name + Second; } public IEnumerable<T> All() { yield return First; yield return Second; }"));
+    Good(m.ReplaceBody(Method(m, "Main"), """
+        var p = new Point(1, 2);
+        Console.WriteLine(p.Later(4).Result + " " + p + " " + string.Join(",", p.Both(10)) + " " + p.Equals(new Point(1, 2)) + p.Equals(new Point(1, 3)));
+        var pair = new Two<string> { First = "a", Second = "b" };
+        Console.WriteLine(pair.Wait().Result + string.Concat(pair.All()) + ((IShape)new Square(4)).Soon().Result);
+        """));
+    Assert(Run(m, shapes) == "5 5,7Shapes.Point14 1,2 1,11,2 TrueFalse|Shapes.Two`1[System.String]Two`1aab16", "copies of structs: " + Run(m, shapes));
+    var later = m.Decompile(Method(m, "Later"));
+    Assert(later.Contains("await Task.Delay(1)") && later.Contains("base.ToString()") && !later.Contains("__"), "shown as it was written:\n" + later);
+    Good(m.ReplaceBody(Method(m, "Later"), "await Task.Yield();\nreturn base.Equals(X) + \"\" + base.Equals(this);")); // the same once more
+    Good(m.ReplaceBody(Method(m, "Main"), "Console.WriteLine(new Point(1, 2).Later(1).Result);"));
+    Assert(Run(m, shapes) == "FalseTrue", "edited again: " + Run(m, shapes));
+    Assert(m.ReplaceBody(Method(m, "Later"), "await Task.Yield(); return base.X;") is { Ok: false } nothing && nothing.Errors[0].Contains("base can only"), "base has nothing else");
+
     // Interfaces of a class, base calls, attributes, async, iterators, events, extension methods
     m = Shapes();
     Edit(m, "Counter", ("public class Counter", "public sealed class Counter : List<string>, IDisposable, IEnumerable<int>, IComparable<Counter>"), ("}", """

@@ -6,9 +6,8 @@ A small .NET decompiler and assembly editor for Linux, in the spirit of dnSpy.
 undo, changing types, members, attributes and resources, C# scripts, exporting a whole C# project, and debugging .NET, Mono
 and Unity programs all work. A separate terminal debugger, `coriander`, covers native and .NET programs.
 
-**Not supported yet:** starting programs for debugging on Windows (attaching works there), .NET Framework programs on Windows
-and Unity games built with IL2CPP in the debugger, and changing code while a program runs. In C# you write yourself: `await` and
-`base` in methods of structs, and extension blocks. Edit the IL for those.
+**Not supported yet:** .NET Framework programs on Windows and Unity games built with IL2CPP in the debugger, and changing code
+while a program runs. In C# you write yourself: extension blocks. Edit the IL for those.
 
 ## Install on Linux
 
@@ -66,7 +65,7 @@ Writing C# needs the .NET version the target was built for on the machine.
 
 Click left of a line number, or press F9, to set a breakpoint. No source code or symbols are needed. There are three ways to begin:
 
-- **Start** (F5, Linux only): Cilantro asks for arguments first, and then **really runs the program**, so do this with programs
+- **Start** (F5): Cilantro asks for arguments first, and then **really runs the program**, so do this with programs
   you don't trust in a virtual machine. Patches you made but didn't save are included.
 - **Attach** (Ctrl+Alt+P): picks a .NET program that runs already. Stopping only lets go of it, and it runs on.
 - **Connect to Mono or Unity** (Ctrl+Alt+Shift+P): for programs started with `--debugger-agent`, as the dialog shows, Unity
@@ -89,6 +88,9 @@ from the program's folder before you start. A program that was started here
 has no real terminal, so ones that read single keys or draw the whole screen work better when you start them yourself and attach.
 It also runs from a temporary copy, so one that checks its own file may refuse to start. Attaching doesn't have that problem,
 but a program that wasn't built for debugging may not show all of its variables then.
+
+On Windows, programs started here write in the system's old console encoding unless they choose UTF-8 themselves, so letters it
+doesn't have come out as `?`.
 
 ### Without installing
 

@@ -23,6 +23,17 @@ public sealed partial class Module
 
         const string Self = "__self";
 
+        // What base means in a struct. The boxed struct goes first, and Graft calls the real ones instead.
+        public const string BaseName = "__base_";
+        static readonly Dictionary<string, string> BaseStubs = new()
+        {
+            ["ToString"] = $"static string {BaseName}ToString(object s) => throw null;",
+            ["GetHashCode"] = $"static int {BaseName}GetHashCode(object s) => throw null;",
+            ["Equals"] = $"static bool {BaseName}Equals(object s, object obj) => throw null;",
+            ["GetType"] = $"static global::System.Type {BaseName}GetType(object s) => throw null;",
+            ["MemberwiseClone"] = $"static object {BaseName}MemberwiseClone(object s) => throw null;",
+        };
+
         /// <summary>A using as the user wrote it, and not just the namespace.</summary>
         static bool IsRaw(string u) => u.Contains('\n');
 
@@ -117,10 +128,22 @@ public sealed partial class Module
             var members = self.GetMembers().Concat(self.AllInterfaces.Where(_ => self.TypeKind == Microsoft.CodeAnalysis.TypeKind.Interface).SelectMany(i => i.GetMembers()))
                 .Concat(compilation.GetSpecialType(SpecialType.System_Object).GetMembers()).Where(m => m.CanBeReferencedByName).ToLookup(m => m.Name);
             var changes = new List<(int At, int Remove, string Text)>();
+            var stubs = new HashSet<string>();
             foreach (var node in function.Body!.DescendantNodes())
             {
                 if (node is ThisExpressionSyntax) changes.Add((node.SpanStart, 4, method.IsStatic ? "this" : Self));
-                if (node is BaseExpressionSyntax) throw new CompileException("base is not supported in structs and interfaces yet. Edit the IL instead.");
+                if (node is BaseExpressionSyntax)
+                {
+                    if (!method.DeclaringType.IsValueType || method.IsStatic) throw new CompileException($"There is no base in {(method.IsStatic ? "a static method" : "an interface")}.");
+                    if (node.Parent is not MemberAccessExpressionSyntax { Name: IdentifierNameSyntax { Identifier: var called } } access || access.Parent is not InvocationExpressionSyntax call
+                        || !BaseStubs.TryGetValue(called.ValueText, out var stub)) throw new CompileException($"base can only be used to call {string.Join(", ", BaseStubs.Keys)} in a struct.");
+                    stubs.Add(stub);
+                    changes.Add((node.SpanStart, 4, ""));
+                    changes.Add((access.OperatorToken.SpanStart, 1, ""));
+                    changes.Add((called.SpanStart, called.Span.Length, BaseName + called.ValueText));
+                    changes.Add((call.ArgumentList.OpenParenToken.SpanStart, 1, $"({Self}{(call.ArgumentList.Arguments.Count > 0 ? ", " : "")}"));
+                    continue;
+                }
                 if (node is not SimpleNameSyntax used || !members.Contains(used.Identifier.ValueText)) continue;
                 bool standsAlone = used.Parent switch
                 {
@@ -137,7 +160,7 @@ public sealed partial class Module
                 if (member is INamedTypeSymbol || member.IsStatic) changes.Add((used.SpanStart, 0, name + "."));
                 else if (!method.IsStatic) changes.Add((used.SpanStart, 0, Self + "."));
             }
-            var text = new StringBuilder(Text);
+            var text = new StringBuilder(Text).Insert(wrapper.CloseBraceToken.SpanStart, string.Concat(stubs.Select(s => s + "\n")));
             foreach (var (at, remove, what) in changes.OrderByDescending(c => c.At)) text.Remove(at, remove).Insert(at, what);
             return new PatchSource
             {
@@ -161,7 +184,7 @@ public sealed partial class Module
             var self = printer.Name(type, typeNames);
             if (!needsThis) Class(sb, type, typeNames, printer);
             // A field in a class can't have the type of a ref struct, so the marker is a pointer to nothing in one that can
-            else sb.Append($"unsafe ref struct {PatchClass}{List(typeNames)}{printer.Constraints(type.GenericParameters, typeNames)}\n{{\n{self} __type;\n");
+            else sb.Append($"ref struct {PatchClass}{List(typeNames)}{printer.Constraints(type.GenericParameters, typeNames)}\n{{\n{self} __type;\n");
 
             // `await` is only a keyword in an async method, so parse it as one to find out
             var probe = CSharpSyntaxTree.ParseText($"class C {{ async void M() {{\n{body}\n}} }}", ParseOptions).GetRoot();
@@ -174,8 +197,9 @@ public sealed partial class Module
             var parameters = alone ? [] : Parameters(method, printer);
             if (needsThis && !method.IsStatic)
             {
-                if (async && type.IsValueType) throw new CompileException("await in a struct's method is not supported yet. Edit the IL instead.");
-                parameters = parameters.Prepend($"{(type.IsValueType ? "ref " : "")}{self} {Self}");
+                // Such methods work on a copy of the struct. Graft makes the copy.
+                bool copied = async || probe.DescendantNodes(n => n is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)).Any(n => n is YieldStatementSyntax);
+                parameters = parameters.Prepend($"{(type.IsValueType && !copied ? "ref " : "")}{self} {Self}");
             }
             // C# does not allow await in unsafe code, so only allow pointers when nothing awaits
             bool pointers = !async && !probe.DescendantTokens().Any(t => t.IsKind(SyntaxKind.AwaitKeyword));

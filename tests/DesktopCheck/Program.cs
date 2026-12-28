@@ -258,8 +258,7 @@ async Task Checks()
         await Until(() => code.IsVisible && tabs.ItemCount == 1);
     });
     await ToolChecks(w);
-    if (OperatingSystem.IsLinux()) await DebuggingChecks(w);
-    else Console.WriteLine("Starting programs needs Linux, so those checks were skipped.");
+    await DebuggingChecks(w);
     await AttachChecks(w);
     if (Environment.GetEnvironmentVariable("CILANTRO_MONO") is { Length: > 0 } mono) await MonoChecks(w, mono.Split(':')[0]);
     await Check("a file that is not .NET gives a clear message", async () =>

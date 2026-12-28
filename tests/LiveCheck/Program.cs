@@ -1,4 +1,4 @@
-// Debugs running .NET programs through Cilantro's own debugger. Starting programs is only checked on Linux.
+// Debugs running .NET programs through Cilantro's own debugger.
 //   dotnet run --project tests/LiveCheck
 // For Mono, CILANTRO_MONO names builds of samples/Ticker that run on it, separated by ':'.
 using System.Diagnostics;
@@ -81,8 +81,6 @@ try
         using var s = ClrSession.Attach(4, _ => true);
         try { s.Run(false); Assert(false, "should be refused"); } catch (DebuggerException) { }
     });
-    if (!OperatingSystem.IsLinux()) { Console.WriteLine("Starting programs needs Linux, so those checks were skipped."); }
-    else
     {
         Task("start", () =>
         {
@@ -141,10 +139,45 @@ try
             Assert(found, "the other thread's variables should be readable");
             Assert(s.Continue().Exited, "should finish");
         });
+        Task("nothing next to the program changes", () =>
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(work, "a folder & more")).FullName;
+            foreach (var f in Directory.GetFiles(Path.GetDirectoryName(crackMe)!)) File.Copy(f, Path.Combine(folder, Path.GetFileName(f)));
+            var (inside, locked) = (Path.Combine(Directory.CreateDirectory(Path.Combine(folder, "data", "deep")).FullName, "keep.txt"), Path.Combine(folder, "locked.txt"));
+            File.WriteAllText(inside, "kept");
+            File.WriteAllText(locked, "locked");
+            File.SetAttributes(locked, FileAttributes.ReadOnly);
+            Dictionary<string, (string, FileAttributes)> All() => Directory.GetFiles(folder, "*", SearchOption.AllDirectories).ToDictionary(f => f, f => (Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(f))), File.GetAttributes(f)));
+            var (before, runs) = (All(), Runs());
+            using (var s = Launch(Path.Combine(folder, "CrackMe.dll"), "ilforge", out _))
+            {
+                Assert(s.Run(true).Reason == "entry-point-hit", "should start");
+                var run = Runs().Except(runs).Single();
+                Assert(File.ReadAllText(Path.Combine(run, "data", "deep", "keep.txt")) == "kept" && File.ReadAllText(Path.Combine(run, "locked.txt")) == "locked", "the program should find its files");
+                Assert(s.Continue().Exited, "should finish");
+            }
+            Assert(before.OrderBy(p => p.Key).SequenceEqual(All().OrderBy(p => p.Key)), "the files should be as they were");
+            Assert(!Runs().Except(runs).Any(), "nothing should be left behind");
+            File.SetAttributes(locked, FileAttributes.Normal);
+
+            HashSet<string> Runs() => [.. Directory.GetDirectories(Path.GetTempPath(), "coriander-*").Where(d => !Path.GetFileName(d).StartsWith("coriander-io-"))];
+        });
+        if (OperatingSystem.IsWindows()) Task("output that is not UTF-8", () =>
+        {
+            var text = new System.Text.StringBuilder();
+            var pipes = new TargetPipes(t => { lock (text) text.Append(t); });
+            var old = Ilforge.Debug.Windows.ConsoleEncoding();
+            var (letter, both) = (old.GetString([0x82]), System.Text.Encoding.UTF8.GetBytes("سلام ok "));
+            using (var end = new FileStream(new Microsoft.Win32.SafeHandles.SafeFileHandle(pipes.Handles.Out.DangerousGetHandle(), false), FileAccess.Write, 0))
+                foreach (var b in both.Append((byte)0x82).Append((byte)'!')) { end.WriteByte(b); }
+            pipes.Dispose();
+            Assert(text.ToString() == $"سلام ok {letter}!", text.ToString());
+        });
         Task("a program that can't start", () =>
         {
             using var s = Launch(crackMe, "", out _, "/nowhere");
-            Assert(s.Run(false).Exited, "should end at once");
+            try { Assert(s.Run(false).Exited, "should end at once"); }
+            catch (DebuggerException e) when (OperatingSystem.IsWindows()) { Assert(e.Message.StartsWith("dotnet.exe could not be started"), e.Message); }
         });
     }
     foreach (var build in (Environment.GetEnvironmentVariable("CILANTRO_MONO") ?? "").Split(':', StringSplitOptions.RemoveEmptyEntries)) Mono(build);
@@ -311,7 +344,7 @@ ClrSession Launch(string dll, string arguments, out Func<string> output, string?
     var text = new System.Text.StringBuilder();
     var pipes = new TargetPipes(t => { lock (text) text.Append(t); });
     output = () => { pipes.Dispose(); lock (text) return text.ToString(); };
-    return ClrSession.Launch(new ProgramFiles(dll), arguments, pipes.Redirections, folder ?? Path.GetDirectoryName(dll), Console.WriteLine);
+    return ClrSession.Launch(new ProgramFiles(dll), arguments, pipes, folder ?? Path.GetDirectoryName(dll), Console.WriteLine);
 }
 
 Process Running(string dll)

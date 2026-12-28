@@ -357,7 +357,7 @@ public sealed partial class Module
         var type = member as TypeDef ?? member?.DeclaringType;
         return errors.OrderBy(d => d.Location.SourceSpan.Start).Take(20).Select(d =>
         {
-            var text = $"{source.Position(d.Location)}error {d.Id}: {d.GetMessage()}".Replace("__self", "this").Replace("ref this", "this");
+            var text = $"{source.Position(d.Location)}error {d.Id}: {d.GetMessage()}".Replace("__self", "this").Replace("ref this", "this").Replace(PatchSource.BaseName, "base.");
             if (renamed is { } r) text = text.Replace(r.Ours, r.Theirs);
             return type is null ? text : text.Replace(PatchClass, type.Name);
         }).Distinct().ToList();

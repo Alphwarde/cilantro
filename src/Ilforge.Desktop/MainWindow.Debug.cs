@@ -118,7 +118,6 @@ public sealed partial class MainWindow
     async Task StartDebugging()
     {
         if (debugger.State != RunState.Off || tab.Current is null) return;
-        if (!OperatingSystem.IsLinux()) throw new DebuggerException("Starting programs needs Linux for now. Start it yourself, then use Attach in the Debug menu.");
         var program = Program();
         var last = started is { } s && s.Path == program ? s.Options : new("", !debugger.Breakpoints.Any(), false);
         if (await Dialogs.StartProgram(this, Path.GetFileName(program), last) is { } options) await Start(program, options);

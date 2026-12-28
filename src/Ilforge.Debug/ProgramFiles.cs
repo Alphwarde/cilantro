@@ -20,7 +20,8 @@ public sealed class ProgramFiles
     /// <summary>The .dll to debug if the path is a .NET program: the .dll itself, or a launcher next to it.</summary>
     public static string? FindDll(string path)
     {
-        var dll = Path.GetExtension(path).Equals(".dll", StringComparison.OrdinalIgnoreCase) ? path : path + ".dll";
+        var dll = Path.GetExtension(path).Equals(".dll", StringComparison.OrdinalIgnoreCase) ? path
+            : OperatingSystem.IsWindows() && Path.GetExtension(path).Equals(".exe", StringComparison.OrdinalIgnoreCase) ? Path.ChangeExtension(path, ".dll") : path + ".dll";
         return File.Exists(dll) && File.Exists(Path.ChangeExtension(dll, ".runtimeconfig.json")) ? dll : null;
     }
 
@@ -70,7 +71,7 @@ public sealed class ProgramFiles
     {
         if (name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) name = name[..^4];
         if (copies.FirstOrDefault(c => c.Name == name) is { } known) return known;
-        if (name.Contains('/') || !File.Exists(Path.Combine(Folder, name + ".dll"))) throw new DebuggerException($"There is no {name}.dll next to the program.");
+        if (name.Contains('/') || name.Contains(Path.DirectorySeparatorChar) || !File.Exists(Path.Combine(Folder, name + ".dll"))) throw new DebuggerException($"There is no {name}.dll next to the program.");
         var copy = Prepare(Path.Combine(Folder, name + ".dll"));
         copies.Add(copy);
         return copy;
@@ -83,11 +84,17 @@ public sealed class ProgramFiles
     public string MakeRunFolder()
     {
         var run = Directory.CreateTempSubdirectory("coriander-").FullName;
-        HashSet<string> replaced = [App, .. copies.SelectMany(c => new[] { c.Name + ".dll", c.Name + ".pdb" })];
+        var launcher = App + (OperatingSystem.IsWindows() ? ".exe" : "");
+        HashSet<string> replaced = [launcher, .. copies.SelectMany(c => new[] { c.Name + ".dll", c.Name + ".pdb" })];
         foreach (var item in new DirectoryInfo(Folder).EnumerateFileSystemInfos())
         {
             if (replaced.Contains(item.Name) && item is not DirectoryInfo) continue;
-            if (item is DirectoryInfo) Directory.CreateSymbolicLink(Path.Combine(run, item.Name), item.FullName);
+            if (OperatingSystem.IsWindows())
+            {
+                if (item is DirectoryInfo) Windows.LinkFolder(Path.Combine(run, item.Name), item.FullName);
+                else Windows.LinkFile(Path.Combine(run, item.Name), item.FullName);
+            }
+            else if (item is DirectoryInfo) Directory.CreateSymbolicLink(Path.Combine(run, item.Name), item.FullName);
             else File.CreateSymbolicLink(Path.Combine(run, item.Name), item.FullName);
         }
         foreach (var c in copies)
@@ -95,17 +102,35 @@ public sealed class ProgramFiles
             File.Copy(c.Dll, Path.Combine(run, c.Name + ".dll"));
             File.Copy(c.Pdb, Path.Combine(run, c.Name + ".pdb"));
         }
-        var launcher = Path.Combine(Folder, App);
-        if (File.Exists(launcher)) File.Copy(launcher, Path.Combine(run, App));
+        if (File.Exists(Path.Combine(Folder, launcher))) File.Copy(Path.Combine(Folder, launcher), Path.Combine(run, launcher));
         return run;
     }
 
     /// <summary>The shell command that runs it.</summary>
     public string Command(string runFolder) => selfContained ? Shell.Quote(Path.Combine(runFolder, App)) : "dotnet " + Shell.Quote(Path.Combine(runFolder, App + ".dll"));
 
+    /// <summary>The same for Windows: what to start, and what comes before the user's arguments.</summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public (string Exe, string Arguments) Start(string runFolder) =>
+        selfContained ? (Path.Combine(runFolder, App + ".exe"), "") : (Windows.FindDotnet(), $"\"{Path.Combine(runFolder, App + ".dll")}\" ");
+
     /// <summary>Only our own links and copies: links are removed, never what they point to.</summary>
     public static void Remove(string? runFolder)
     {
-        if (runFolder is not null && Directory.Exists(runFolder)) Directory.Delete(runFolder, true);
+        if (runFolder is null || !Directory.Exists(runFolder)) return;
+        for (int i = 0; ; i++)
+            try
+            {
+                foreach (var link in new DirectoryInfo(runFolder).EnumerateDirectories().Where(d => d.Attributes.HasFlag(FileAttributes.ReparsePoint)).ToList()) link.Delete();
+                // A hard link to a file that can't be written to can't be deleted either, and the original has to stay as it is
+                Directory.Delete(runFolder, true);
+                return;
+            }
+            catch (Exception e) when (OperatingSystem.IsWindows() && e is IOException or UnauthorizedAccessException)
+            {
+                // Windows keeps files of a program for a moment after it ended. What can't be deleted stays in the folder for temporary files.
+                if (i == 20) return;
+                Thread.Sleep(100);
+            }
     }
 }

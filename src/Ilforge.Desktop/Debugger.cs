@@ -81,7 +81,7 @@ sealed class Debugger
             try { files.AddLibrary(Path.GetFileName(file)); }
             catch (DebuggerException e) { say(e.Message); }
         var io = new TargetPipes(Collect(me));
-        try { return (ClrSession.Launch(files, options.Arguments, io.Redirections, Path.GetDirectoryName(program), say), io); }
+        try { return (ClrSession.Launch(files, options.Arguments, io, Path.GetDirectoryName(program), say), io); }
         catch { io.Dispose(); throw; }
     });
 
